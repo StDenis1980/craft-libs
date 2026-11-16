@@ -53,6 +53,7 @@ mod table_style_indent;
 mod text_alignment;
 mod text_boxes;
 mod theme_font_slots;
+mod tinta_fixes;
 mod toc_ranges;
 mod twips_wrap;
 mod undefined_style;
