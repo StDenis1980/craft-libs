@@ -210,11 +210,121 @@ fn behaviour_auto_reverses(c: &El) -> bool {
         && behaviours.iter().all(|b| b.child(Local("cTn")).and_then(|t| t.attr_local("autoRev").and_then(value::to_bool)).unwrap_or(false))
 }
 
-/// Volume, mute, Loop until Stopped, Hide While Not Playing and Play Full Screen live in the timing tree
-/// (`p:video`/`p:audio` > `p:cMediaNode`), not on the picture: copy them onto the target's `MediaClip`.
+/// Does `st` (`p:stCondLst`) defer the start instead of starting on slide entry?
+fn defers_start(st: &El) -> bool {
+    let is_auto_begin = |c: &El| {
+        c.attr_local("evt") == Some("onBegin")
+            && c.attr_local("delay").map(str::trim) == Some("0")
+            && c.child(Local("tgtEl")).is_none()
+            && c.child(Local("tn")).is_none()
+            && c.child(Local("rtn")).is_none()
+    };
+    let has_on_begin = st.children(Local("cond")).any(is_auto_begin);
+    st.children(Local("cond"))
+        .any(|c| (c.attr_local("evt").is_some() && !is_auto_begin(c)) || (!has_on_begin && c.attr_local("delay").map(str::trim) != Some("0")))
+}
+
+/// Does `st` start its node with the main sequence (`indefinite` plus `onBegin` of that sequence)?
+fn is_main_seq_auto(st: &El, main_seq_id: Option<u32>) -> bool {
+    let Some(ms_id) = main_seq_id else {
+        return false;
+    };
+    let is_indefinite = |d: &El| {
+        d.attr_local("evt").is_none()
+            && d.attr_local("delay").map(str::trim) == Some("indefinite")
+            && d.child(Local("tgtEl")).is_none()
+            && d.child(Local("tn")).is_none()
+            && d.child(Local("rtn")).is_none()
+    };
+    let is_main_seq_on_begin = |d: &El| {
+        d.attr_local("evt") == Some("onBegin")
+            && d.attr_local("delay").map(str::trim) == Some("0")
+            && d.child(Local("tgtEl")).is_none()
+            && d.child(Local("rtn")).is_none()
+            && d.child(Local("tn")).and_then(|tn| tn.attr_local("val")).and_then(value::to_u32_lossy) == Some(ms_id)
+    };
+    st.children(Local("cond")).any(is_indefinite)
+        && st.children(Local("cond")).any(is_main_seq_on_begin)
+        && st.children(Local("cond")).all(|d| is_indefinite(d) || is_main_seq_on_begin(d))
+}
+
+fn collect_media_nodes<'a>(e: &'a El, deferred: bool, out: &mut Vec<(&'a El, bool)>, depth: usize) {
+    if depth > 64 || out.len() >= 10_000 {
+        return;
+    }
+    let mut deferred = deferred;
+    if e.is(Local("cTn"))
+        && let Some(st) = e.child(Local("stCondLst"))
+        && defers_start(st)
+    {
+        deferred = true;
+    }
+    if e.is(Local("video")) || e.is(Local("audio")) {
+        out.push((e, deferred));
+        return;
+    }
+    for c in e.elements() {
+        collect_media_nodes(c, deferred, out, depth + 1);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MediaPlayAt {
+    trigger: Option<u32>,
+    main_seq_id: Option<u32>,
+    offset: u32,
+    deferred: bool,
+}
+
+fn collect_media_plays<'a>(e: &'a El, at: MediaPlayAt, out: &mut Vec<(&'a El, MediaPlayAt)>, depth: usize) {
+    if depth > 64 || out.len() > 10_000 {
+        return;
+    }
+    for c in e.elements() {
+        if c.is(Local("cTn")) && c.attr_local("presetClass").is_some() {
+            let deferred = at.deferred || c.child(Local("stCondLst")).is_some_and(defers_start);
+            out.push((c, MediaPlayAt { deferred, ..at }));
+            continue;
+        }
+        let mut next = at;
+        if c.is(Local("seq"))
+            && let Some(ctn) = c.child(Local("cTn"))
+            && ctn.attr_local("nodeType") == Some("interactiveSeq")
+        {
+            next.trigger = ctn
+                .path(&[Local("stCondLst"), Local("cond"), Local("tgtEl"), Local("spTgt")])
+                .and_then(|s| s.attr_local("spid"))
+                .and_then(value::to_u32_lossy);
+            next.main_seq_id = None;
+        }
+        if c.is(Local("cTn")) {
+            let is_main_seq = c.attr_local("nodeType") == Some("mainSeq");
+            if let Some(st) = c.child(Local("stCondLst")) {
+                if !(!is_main_seq && !next.deferred && is_main_seq_auto(st, next.main_seq_id)) && defers_start(st) {
+                    next.deferred = true;
+                }
+                if let Some(cond) = st.child(Local("cond")) {
+                    if cond.attr_local("delay").map(str::trim) == Some("indefinite") {
+                        next.offset = 0;
+                    } else {
+                        next.offset = next.offset.saturating_add(ms_attr(cond, "delay").unwrap_or(0));
+                    }
+                }
+            }
+            next.main_seq_id = if is_main_seq && !next.deferred { c.attr_local("id").and_then(value::to_u32_lossy) } else { None };
+        }
+        collect_media_plays(c, next, out, depth + 1);
+    }
+}
+
+/// Volume, mute, Loop until Stopped, Rewind after Playing, Play Across Slides, Hide While Not
+/// Playing and Play Full Screen live in the timing tree (`p:video`/`p:audio` > `p:cMediaNode`), not
+/// on the picture: copy them onto the target's `MediaClip`. Start Automatically is a media node or
+/// an untriggered Play effect that starts with the slide.
 pub fn media_settings(timing: &El, ctx: &IdCtx, shapes: &mut [Shape]) {
-    let nodes: Vec<&El> = ["video", "audio"].into_iter().flat_map(|tag| timing.find_all(Local(tag))).collect();
-    for node in nodes.into_iter().take(10_000) {
+    let mut nodes = vec![];
+    collect_media_nodes(timing, false, &mut nodes, 0);
+    for (node, deferred) in nodes {
         let Some(cm) = node.child(Local("cMediaNode")) else { continue };
         let Some(id) =
             cm.path(&[Local("tgtEl"), Local("spTgt")]).and_then(|t| t.attr_local("spid").and_then(value::to_u32_lossy)).and_then(|f| ctx.lookup(f))
@@ -231,12 +341,70 @@ pub fn media_settings(timing: &El, ctx: &IdCtx, shapes: &mut [Shape]) {
         if cm.attr_local("showWhenStopped").and_then(value::to_bool) == Some(false) {
             clip.hide_while_not_playing = true;
         }
-        if cm.child(Local("cTn")).and_then(|c| c.attr_local("repeatCount")) == Some("indefinite") {
+        let ctn = cm.child(Local("cTn"));
+        if ctn.and_then(|c| c.attr_local("repeatCount")) == Some("indefinite") {
             clip.loop_play = true;
+        }
+        if ctn.and_then(|c| c.attr_local("fill")) == Some("remove") {
+            clip.rewind = true;
+        }
+        if cm.attr_local("numSld").and_then(value::to_u32_lossy).is_some_and(|n| n > 1) {
+            clip.play_across_slides = true;
+        }
+        if !deferred
+            && cm
+                .path(&[Local("cTn"), Local("stCondLst"), Local("cond")])
+                .is_some_and(|c| c.attr_local("evt").is_none() && c.attr_local("delay").map(str::trim) == Some("0"))
+        {
+            clip.autoplay = true;
         }
         if node.attr_local("fullScrn").and_then(value::to_bool) == Some(true) {
             clip.full_screen = true;
         }
+    }
+    let root_deferred = timing.path(&[Local("tnLst"), Local("par"), Local("cTn"), Local("stCondLst")]).is_some_and(defers_start);
+    if root_deferred {
+        return;
+    }
+    let Some(tn) = timing.child(Local("tnLst")) else { return };
+    let mut found = vec![];
+    collect_media_plays(tn, MediaPlayAt { trigger: None, main_seq_id: None, offset: 0, deferred: false }, &mut found, 0);
+    for (c, f) in found.into_iter().filter(|(_, f)| f.trigger.is_none()) {
+        if c.attr_local("nodeType") == Some("clickEffect") || f.deferred {
+            break;
+        }
+        let delay = c.path(&[Local("stCondLst"), Local("cond")]).and_then(|d| ms_attr(d, "delay")).unwrap_or(0);
+        if c.attr_local("presetClass") == Some("mediacall")
+            && c.attr_local("presetID").and_then(value::to_u32_lossy) == Some(1)
+            && f.offset == 0
+            && delay == 0
+            && let Some(id) = c.find(Local("spTgt")).and_then(|t| t.attr_local("spid")).and_then(value::to_u32_lossy).and_then(|s| ctx.lookup(s))
+            && let Some(ShapeKind::Media(clip)) = find_shape_mut(shapes, id).map(|s| &mut s.kind)
+        {
+            clip.autoplay = true;
+        }
+    }
+}
+
+/// Start Automatically: an untriggered Play effect on a clip among the effects that start with the
+/// slide (before the first On Click) is the clip's `autoplay` flag, not an Animation Pane entry.
+/// `media_settings` decides whether the clip really starts with the slide (it knows deferred
+/// conditions); this only drops the matching Play effect of a clip it marked, so the flag
+/// round-trips without growing the pane (the writer emits it as that effect).
+pub fn autoplay_from_effects(animations: &mut Vec<Animation>, shapes: &mut [Shape]) {
+    let lead = animations.iter().take_while(|a| a.start != AnimStart::OnClick && a.trigger.is_none()).count();
+    let mut i = 0;
+    let mut seen = 0;
+    while i < animations.len() && seen < lead {
+        seen += 1;
+        let Some(a) = animations.get(i) else { break };
+        let is_play = a.class == AnimClass::Media && a.effect == "play" && a.trigger.is_none() && a.delay_ms == 0;
+        let id = a.shape;
+        if is_play && find_shape_mut(shapes, id).is_some_and(|s| matches!(&s.kind, ShapeKind::Media(clip) if clip.autoplay)) {
+            animations.remove(i);
+            continue;
+        }
+        i += 1;
     }
 }
 

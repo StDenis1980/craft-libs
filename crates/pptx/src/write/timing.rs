@@ -601,8 +601,76 @@ fn shape_index<'a>(shapes: &'a [Shape], depth: usize, out: &mut std::collections
     }
 }
 
-/// Write `p:timing` for a slide's animations.
+/// The audio and video shapes of a slide in document order (groups included).
+fn media_shapes<'a>(shapes: &'a [Shape], depth: usize, out: &mut Vec<&'a Shape>) {
+    if depth > 64 {
+        return;
+    }
+    for s in shapes {
+        if matches!(s.kind, ShapeKind::Media(_)) {
+            out.push(s);
+        }
+        media_shapes(s.children(), depth + 1, out);
+    }
+}
+
+/// Start Automatically (`MediaClip::autoplay`) is, in the file, a Play media effect at the head of
+/// the main sequence that starts with the slide. Clips that already have an untriggered Play effect
+/// keep it instead. The reader turns the effect back into the flag.
+fn autoplay_effects(media: &[&Shape], anims: &[Animation]) -> Vec<Animation> {
+    media
+        .iter()
+        .filter(|s| matches!(&s.kind, ShapeKind::Media(m) if m.autoplay))
+        .filter(|s| !anims.iter().any(|a| a.shape == s.id && a.class == AnimClass::Media && a.effect == "play" && a.trigger.is_none()))
+        .map(|s| Animation {
+            shape: s.id,
+            class: AnimClass::Media,
+            effect: "play".into(),
+            option: String::new(),
+            start: AnimStart::WithPrevious,
+            duration_ms: 1,
+            preset_id: Some(1),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// The playback options PowerPoint keeps in the timing tree (ECMA-376 §19.5.18 `cMediaNode`,
+/// `p:video`/`p:audio`): volume, Play Across Slides (`numSld`), Hide While Not Playing
+/// (`showWhenStopped`), Loop until Stopped (`repeatCount`), Rewind after Playing (`fill`:
+/// `remove` returns the clip to its start, `hold` keeps the last frame) and Play Full Screen.
+fn media_node(w: &mut Writer, ids: &mut Ids, spid: u32, m: &crate::MediaClip) {
+    let tag = if m.video { "p:video" } else { "p:audio" };
+    let vol = if m.volume.is_finite() { (m.volume.clamp(0.0, 1.0) * 100_000.0).round() as i64 } else { 100_000 };
+    w.tag(tag).attr_opt("fullScrn", (m.video && m.full_screen).then_some(1)).open();
+    w.tag("p:cMediaNode")
+        .attr("vol", vol)
+        .attr_opt("mute", (vol == 0).then_some(1))
+        .attr_opt("numSld", m.play_across_slides.then_some(999))
+        .attr_opt("showWhenStopped", m.hide_while_not_playing.then_some(0))
+        .open();
+    w.tag("p:cTn")
+        .attr("id", ids.next())
+        .attr_opt("repeatCount", m.loop_play.then_some("indefinite"))
+        .attr("fill", if m.rewind { "remove" } else { "hold" })
+        .attr_opt("display", m.hide_while_not_playing.then_some(0))
+        .open();
+    w.open("p:stCondLst", &[]);
+    w.tag("p:cond").attr("delay", "indefinite").empty();
+    w.close();
+    w.close();
+    w.open("p:tgtEl", &[]);
+    w.tag("p:spTgt").attr("spid", spid).empty();
+    w.close();
+    w.close();
+    w.close();
+}
+
+/// Write `p:timing` for a slide's animations and its media's playback options.
 pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape], idmap: &IdMap) {
+    let mut media = vec![];
+    media_shapes(shapes, 0, &mut media);
+    let auto = autoplay_effects(&media, anims);
     let mut grp_count: std::collections::HashMap<u32, u32> = Default::default();
     let mut main: Vec<Eff> = vec![];
     let mut triggered: Vec<(u32, Vec<Eff>)> = vec![];
@@ -614,7 +682,7 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
     let mut roles_of: std::collections::HashMap<ShapeId, Vec<BuildRole>> = Default::default();
     let mut effect_count = 0usize;
     let mut warned = false;
-    for a in anims.iter().take(10_000) {
+    for a in auto.iter().chain(anims.iter()).take(10_000) {
         if effect_count >= MAX_EFFECTS {
             if !warned {
                 log::warn!("pptx: more than {MAX_EFFECTS} animation effects; the rest are left out");
@@ -695,7 +763,15 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
             None => main.extend(effs),
         }
     }
-    if main.is_empty() && triggered.is_empty() {
+    let media: Vec<(u32, &crate::MediaClip)> = media
+        .iter()
+        .filter_map(|s| match &s.kind {
+            ShapeKind::Media(m) => Some((idmap.get(s.id)?, m)),
+            _ => None,
+        })
+        .take(10_000)
+        .collect();
+    if main.is_empty() && triggered.is_empty() && media.is_empty() {
         return;
     }
     let mut ids = Ids(0);
@@ -763,6 +839,9 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], shapes: &[Shape]
         trig_cond(w);
         w.close();
         w.close();
+    }
+    for (spid, m) in media {
+        media_node(w, &mut ids, spid, m);
     }
     w.close();
     w.close();
