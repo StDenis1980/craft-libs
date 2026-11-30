@@ -4,6 +4,7 @@
 mod common;
 
 mod comments;
+mod media_timing;
 mod notes;
 mod read;
 mod timing;

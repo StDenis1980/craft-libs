@@ -847,9 +847,8 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     if let Some(t) = &s.transition {
         timing::transition(&mut w, x, o, t);
     }
-    if !s.animations.is_empty() {
-        timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
-    }
+    // Media playback options live in the timing tree too, so a slide with a clip gets one.
+    timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
     slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
     w.close();
     w.into_bytes()
