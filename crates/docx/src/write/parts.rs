@@ -9,8 +9,6 @@ use super::{
 };
 use crate::package::FONT_TABLE_PART;
 
-/// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
-/// without the leading `/`, bytes).
 /// Tinta Office: the overrides by part name after the main part, so a save's bytes don't depend on
 /// the order the parts were produced in (a chart kept from the file or written from its model).
 fn sort_overrides(overrides: &mut [(String, String)]) {
@@ -19,6 +17,8 @@ fn sort_overrides(overrides: &mut [(String, String)]) {
     }
 }
 
+/// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
+/// without the leading `/`, bytes).
 pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions) -> Result<Vec<(String, Vec<u8>)>, DocxError> {
     // A checkbox SDT has no radio-group semantics. Never silently turn mutually exclusive
     // choices into independently editable boxes.
