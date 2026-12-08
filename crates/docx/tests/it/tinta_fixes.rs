@@ -101,8 +101,8 @@ fn a_left_only_table_margin_keeps_the_other_sides() {
     let margins: Vec<_> = doc.body.iter().filter_map(|b| b.as_table()).map(|t| t.props.cell_margins).collect();
     assert_eq!(
         margins,
-        vec![Some([1.0, 5.35, 2.0, 8.0]), Some([0.0, 5.35, 0.0, 5.4])],
-        "the left side is the table's, the rest the style's or Word's"
+        vec![Some([1.0, 5.35, 2.0, 8.0]), Some([0.0, 5.35, 0.0, 0.0])],
+        "the left side is the table's, the rest the style's; with no style and no default table style (this file has none) there is no margin, as upstream decides"
     );
 }
 

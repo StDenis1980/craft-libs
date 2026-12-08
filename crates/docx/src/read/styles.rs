@@ -63,6 +63,16 @@ fn builtin_heading_level(name: &str) -> Option<u8> {
     digit.parse::<u8>().ok().filter(|d| digit.len() == 1 && (1..=9).contains(d)).map(|d| d - 1)
 }
 
+/// Tinta Office: widow/orphan control is off unless the file turns it on somewhere in the style
+/// hierarchy (ECMA-376 §17.3.1.44). Word leaves a single line of a list paragraph at the bottom of
+/// a page in a form whose styles never set it (doc 08 of the comparison corpus); the model's own
+/// default (on) stays for new documents and other formats.
+fn default_widow_control_off(sheet: &mut StyleSheet) {
+    if sheet.default_para.widow_control.is_none() {
+        sheet.default_para.widow_control = Some(false);
+    }
+}
+
 impl Reader<'_> {
     /// Whether a style's kept (last) definition is a default table style.
     fn has_default_table_style(&self, root: &El) -> bool {
@@ -126,13 +136,7 @@ impl Reader<'_> {
         if sheet.default_chr.size.is_none() {
             sheet.default_chr.size = Some(10.0);
         }
-        // Tinta Office: widow/orphan control is off unless the file turns it on somewhere in the
-        // style hierarchy (ECMA-376 §17.3.1.44). Word leaves a single line of a list paragraph
-        // at the bottom of a page in a form whose styles never set it (doc 08 of the comparison
-        // corpus); the model's own default (on) stays for new documents and other formats.
-        if sheet.default_para.widow_control.is_none() {
-            sheet.default_para.widow_control = Some(false);
-        }
+        default_widow_control_off(&mut sheet);
         // Built-in styles' behaviour (gallery, priority, visibility), written back as is.
         sheet.latent_styles = root.child("w:latentStyles").map(|l| l.to_xml()).filter(|x| x.len() <= MAX_LATENT_STYLES_XML);
         for s in root.children("w:style").take(10_000) {
@@ -286,10 +290,19 @@ impl Reader<'_> {
         let mut t = TableStyleParts::default();
         if let Some(tp) = s.child("w:tblPr") {
             if let Some(b) = tp.child("w:tblBorders") {
-                t.borders = Some(self.pc.borders(b));
+                t.borders = Some(self.pc.table_borders(b));
             }
             t.fill = tp.child("w:shd").and_then(|e| self.pc.shd_fill(e));
             t.cell_margins = tp.child("w:tblCellMar").map(props::margins);
+            // Only a twips indent (`dxa`, the default) is a length: `nil` is no indent, and `pct`
+            // or `auto` have no meaning for an indent (ECMA-376 §17.4.50), so the style sets none.
+            // A `w:w` left out is 0 (`CT_TblWidth`), which still overrides a based-on style's.
+            t.indent = tp.child("w:tblInd").and_then(|e| match e.attr("w:type").unwrap_or("dxa") {
+                "dxa" if e.attr("w:w").is_none() => Some(0.0),
+                "dxa" => tw(e, "w:w").map(|i| i.clamp(-1584.0, 1584.0)),
+                "nil" => Some(0.0),
+                _ => None,
+            });
             t.band_size = tp.child_val("w:tblStyleRowBandSize").and_then(u32_of).map(|n| n.min(1000));
             t.col_band_size = tp.child_val("w:tblStyleColBandSize").and_then(u32_of).map(|n| n.min(1000));
         }
@@ -300,7 +313,7 @@ impl Reader<'_> {
             let f = PartFormat {
                 chr: c.child("w:rPr").map(|r| self.pc.rpr(r)).unwrap_or_default(),
                 fill: tc.and_then(|p| p.child("w:shd")).and_then(|e| self.pc.shd_fill(e)),
-                borders: tc.and_then(|p| p.child("w:tcBorders")).map(|b| self.pc.borders(b)),
+                borders: tc.and_then(|p| p.child("w:tcBorders")).map(|b| self.pc.table_borders(b)),
                 align: ppr.as_ref().and_then(|p| p.align),
                 v_align: tc.and_then(|p| p.child_val("w:vAlign")).map(|v| match v {
                     "center" => VAlign::Center,
@@ -319,7 +332,7 @@ impl Reader<'_> {
                     t.fill = f.fill;
                 }
                 if let Some(b) = c.child("w:tblPr").and_then(|p| p.child("w:tblBorders")) {
-                    t.borders = Some(self.pc.borders(b));
+                    t.borders = Some(self.pc.table_borders(b));
                 }
                 if f.v_align.is_some() {
                     t.regions.insert(part, PartFormat { v_align: f.v_align, ..PartFormat::default() });
@@ -402,6 +415,11 @@ impl Reader<'_> {
 
     fn level(&self, l: &El, i: usize) -> Level {
         let mut lv = default_level(i);
+        // ISO/IEC 29500-1 §17.9.25: an omitted start is zero. A present but malformed
+        // value keeps the reader's existing fallback; authored levels still default to one.
+        if l.child("w:start").is_none() {
+            lv.start = 0;
+        }
         if let Some(s) = l.child_val("w:start").and_then(u32_of) {
             lv.start = s;
         }
