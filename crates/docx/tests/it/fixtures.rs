@@ -2854,6 +2854,23 @@ fn missing_list_start_keeps_instance_overrides() {
 }
 
 #[test]
+fn replacement_level_without_a_start_is_written_without_one() {
+    // The abstract list starts at 1; this list replaces the level and gives no start.
+    let replacement =
+        r#"<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride>"#;
+    let doc = list_start_fixture(r#"<w:start w:val="1"/>"#, replacement);
+    assert!(doc.numbering.nums[0].start_overrides.is_empty());
+    let mut back = doc.clone();
+    for _ in 0..2 {
+        back = craft_docx::read(&craft_docx::write(&back).unwrap()).unwrap();
+        // Writing `w:start="0"` here would read back as a restart at 0.
+        assert!(back.numbering.nums[0].start_overrides.is_empty());
+        assert_eq!(back.numbering.nums, doc.numbering.nums);
+        assert_eq!(list_start_labels(&back), list_start_labels(&doc));
+    }
+}
+
+#[test]
 fn malformed_present_list_start_keeps_existing_fallback() {
     for start in ["<w:start/>", r#"<w:start w:val=""/>"#, r#"<w:start w:val="bad"/>"#] {
         assert_eq!(list_start_labels(&list_start_fixture(start, "")), ["1.", "2.", "3."], "{start}");
