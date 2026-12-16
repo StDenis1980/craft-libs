@@ -259,7 +259,7 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
             w.val("w:name", n);
         }
         for (i, l) in a.levels.iter().take(9).enumerate() {
-            write_level(&mut w, i, l);
+            write_level(&mut w, i, l, true);
         }
         w.close("w:abstractNum");
     }
@@ -277,7 +277,10 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
                 w.val("w:startOverride", &start.to_string());
             }
             if let Some(level) = level {
-                write_level(&mut w, lvl as usize, level);
+                // A replacement level read without `w:start` has start 0 and no start override.
+                // Writing `w:start="0"` would read back as a restart at 0.
+                let omit_start = start.is_none() && level.start == 0;
+                write_level(&mut w, lvl as usize, level, !omit_start);
             }
             w.close("w:lvlOverride");
         }
@@ -287,10 +290,12 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// One `w:lvl` (list level `i`).
-fn write_level(w: &mut W, i: usize, l: &Level) {
+/// One `w:lvl` (list level `i`), with its `w:start` unless `with_start` is off.
+fn write_level(w: &mut W, i: usize, l: &Level, with_start: bool) {
     w.open("w:lvl", &[("w:ilvl", &i.to_string())]);
-    w.val("w:start", &l.start.to_string());
+    if with_start {
+        w.val("w:start", &l.start.to_string());
+    }
     w.val("w:numFmt", l.format.ooxml());
     if !l.restart {
         w.val("w:lvlRestart", "0");
