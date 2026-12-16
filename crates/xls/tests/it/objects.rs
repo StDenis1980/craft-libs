@@ -238,3 +238,13 @@ fn reads_the_autofilter_range() {
     assert!(!wb.names.iter().any(|n| n.name.contains("FilterDatabase")), "a built-in name, not a user one");
     assert_eq!(read(false).sheets[0].autofilter, None, "the name alone turns no filter on");
 }
+
+#[test]
+fn reads_filter_mode() {
+    let read = |filtering: bool| {
+        let mode = if filtering { rec(0x009B, &[]) } else { vec![] };
+        book(&[], &cat(&[&mode, &rec(0x0203, &cat(&[&cell(0, 0, 0), &1.0f64.to_le_bytes()]))])).0
+    };
+    assert!(read(true).sheets[0].filter_mode);
+    assert!(!read(false).sheets[0].filter_mode);
+}

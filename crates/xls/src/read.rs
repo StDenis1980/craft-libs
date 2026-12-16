@@ -894,6 +894,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             }
             r => r?,
         },
+        0x009B => st.sheet.filter_mode = true,
         0x009D => st.filtered = true,
         0x01B0 => match cond::condfmt(&mut c) {
             Ok(cf) => st.cf = Some(cf),

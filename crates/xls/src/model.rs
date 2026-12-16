@@ -115,6 +115,9 @@ pub struct Sheet {
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
     /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
     pub autofilter: Option<Range>,
+    /// The sheet has a FilterMode record: a filter (an AutoFilter or an advanced filter) is
+    /// applied, so rows it hides differ from rows hidden by hand (`SUBTOTAL` skips them).
+    pub filter_mode: bool,
 }
 
 /// A cell comment (Note, [MS-XLS] 2.4.179, with the TxO text of its object).
