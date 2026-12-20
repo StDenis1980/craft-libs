@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Note, Picture, Range, Row, Sheet, Value, View,
-    Visibility, Workbook,
+    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range, Row, Sheet, Value,
+    View, Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
 use crate::{Error, Limits, Read, Warning, cond, drawing, notes, styles};
@@ -927,7 +927,18 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 _ => report.warn(Warning::DataValidationSkipped),
             }
         }
-        0x01B8 => report.warn(Warning::Hyperlinks),
+        0x01B8 => {
+            let data = c.rest();
+            budget.text(data.len().min(8192))?;
+            let link = crate::hlink::read(&data).ok().and_then(|raw| {
+                let (first, last) = (st.pos(raw.first_row, raw.first_col)?, st.pos(raw.last_row, raw.last_col)?);
+                Some(Hyperlink { range: Range::new(first, last), target: raw.target, location: raw.location, display: raw.display })
+            });
+            match link {
+                Some(l) if st.sheet.hyperlinks.len() < crate::hlink::MAX_HYPERLINKS => st.sheet.hyperlinks.push(l),
+                _ => report.warn(Warning::Hyperlinks),
+            }
+        }
         0x00B0 => report.warn(Warning::PivotTables),
         _ => {}
     }

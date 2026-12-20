@@ -106,6 +106,8 @@ pub struct Sheet {
     pub print_titles: Option<String>,
     /// Data validation rules (Dv records), in file order.
     pub validations: Vec<DataValidation>,
+    /// Hyperlinks (HLink records), in file order.
+    pub hyperlinks: Vec<Hyperlink>,
     /// Cell comments (Note records with their text), in file order.
     pub notes: Vec<Note>,
     /// Conditional formats (CF records), in file order: the first has the highest priority.
@@ -118,6 +120,19 @@ pub struct Sheet {
     /// The sheet has a FilterMode record: a filter (an AutoFilter or an advanced filter) is
     /// applied, so rows it hides differ from rows hidden by hand (`SUBTOTAL` skips them).
     pub filter_mode: bool,
+}
+
+/// A hyperlink (HLink, [MS-XLS] 2.4.140) on a range of cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hyperlink {
+    pub range: Range,
+    /// The web address, mail address (`mailto:...`) or file the link opens; `None` for a link to a
+    /// place in this workbook.
+    pub target: Option<String>,
+    /// The place inside the target: a sheet and cell (`Sheet2!A1`), a defined name or a bookmark.
+    pub location: Option<String>,
+    /// The text Excel shows for the link, when it saved one.
+    pub display: Option<String>,
 }
 
 /// A cell comment (Note, [MS-XLS] 2.4.179, with the TxO text of its object).
