@@ -238,3 +238,73 @@ fn reads_the_autofilter_range() {
     assert!(!wb.names.iter().any(|n| n.name.contains("FilterDatabase")), "a built-in name, not a user one");
     assert_eq!(read(false).sheets[0].autofilter, None, "the name alone turns no filter on");
 }
+
+/// An HLink record ([MS-XLS] 2.4.140): the range, the HyperlinkObject's class id, version and
+/// flags, then the pieces the flags name, in the order [MS-OSHARED] 2.3.7.1 gives.
+fn hlink(range: [u16; 4], flags: u32, pieces: &[&[u8]]) -> Vec<u8> {
+    let mut d = cat(&[&u16s(&range), &[0xD0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B]]);
+    d.extend_from_slice(&2u32.to_le_bytes());
+    d.extend_from_slice(&flags.to_le_bytes());
+    for p in pieces {
+        d.extend_from_slice(p);
+    }
+    rec(0x01B8, &d)
+}
+
+fn counted(s: &str) -> Vec<u8> {
+    cat(&[&(s.encode_utf16().count() as u32 + 1).to_le_bytes(), &wide(s), &[0, 0]])
+}
+
+fn url_moniker(url: &str) -> Vec<u8> {
+    let body = cat(&[&wide(url), &[0, 0]]);
+    cat(&[
+        &[0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B],
+        &(body.len() as u32).to_le_bytes(),
+        &body,
+    ])
+}
+
+#[test]
+fn reads_hyperlinks_to_addresses_files_and_places_in_the_workbook() {
+    // 0x01 moniker, 0x08 location, 0x10 display name.
+    let web = hlink([0, 0, 0, 0], 0x13, &[&counted("Café"), &url_moniker("https://example.com/ñ?a=1")]);
+    let place = hlink([2, 4, 1, 1], 0x1A, &[&counted("ir a la hoja"), &counted("Hoja2!A1")]);
+    // A file moniker: one level up, the ANSI path, the fixed bytes, no Unicode path.
+    let file_moniker = cat(&[
+        &[0x03, 0x03, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+        &1u16.to_le_bytes(),
+        &8u32.to_le_bytes(),
+        b"a\\b.xls\0",
+        &[0u8; 20],
+        &0u32.to_le_bytes(),
+    ]);
+    let file = hlink([5, 5, 0, 0], 0x09, &[&file_moniker, &counted("Hoja1!B2")]);
+    let as_text = hlink([6, 6, 3, 3], 0x101, &[&counted("mailto:a@example.com")]);
+    let (wb, report) = book(&[], &cat(&[&web, &place, &file, &as_text]));
+    let links = &wb.sheets[0].hyperlinks;
+    assert_eq!(links.len(), 4, "{:?}", report.warnings);
+    assert_eq!(links[0].range.a1(), "A1");
+    assert_eq!(links[0].target.as_deref(), Some("https://example.com/ñ?a=1"));
+    assert_eq!(links[0].display.as_deref(), Some("Café"));
+    assert_eq!(links[1].range.a1(), "B3:B5");
+    assert_eq!((links[1].target.as_deref(), links[1].location.as_deref()), (None, Some("Hoja2!A1")));
+    assert_eq!(links[2].target.as_deref(), Some("..\\a\\b.xls"));
+    assert_eq!(links[2].location.as_deref(), Some("Hoja1!B2"));
+    assert_eq!(links[3].target.as_deref(), Some("mailto:a@example.com"));
+    assert!(!report.warnings.iter().any(|w| w.contains("hyperlinks")));
+}
+
+#[test]
+fn damaged_or_unknown_hyperlinks_are_skipped_with_a_warning() {
+    let ok = hlink([0, 0, 0, 0], 0x01, &[&url_moniker("https://example.com")]);
+    let cut = rec(0x01B8, &[0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+    // A moniker of a kind this reader does not know.
+    let strange = hlink([1, 1, 0, 0], 0x01, &[&[0x11; 16], &4u32.to_le_bytes(), &[0; 4]]);
+    // A link with nothing to open.
+    let empty = hlink([2, 2, 0, 0], 0x00, &[]);
+    // Past the grid.
+    let outside = hlink([0, 0, 300, 300], 0x01, &[&url_moniker("https://example.org")]);
+    let (wb, report) = book(&[], &cat(&[&cut, &strange, &empty, &outside, &ok]));
+    assert_eq!(wb.sheets[0].hyperlinks.len(), 1);
+    assert!(report.warnings.iter().any(|w| w.contains("hyperlinks")));
+}
