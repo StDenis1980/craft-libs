@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, ClientAnchor, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range, Row,
-    Sheet, Value, View, Visibility, Workbook,
+    CalcMode, Cell, CellRef, ClientAnchor, Color, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range,
+    Row, Shape, ShapeKind, Sheet, Value, View, Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
 use crate::{Error, Limits, Read, Warning, chart, cond, drawing, notes, styles};
@@ -505,6 +505,8 @@ struct SheetState<'g> {
     drawing: Vec<u8>,
     /// The object type of each Obj record, in order, and the charts read: (index in that order, reader).
     obj_types: Vec<u16>,
+    /// The id of each Obj record, in the same order.
+    obj_ids: Vec<u16>,
     open_chart: Option<(usize, chart::Reader)>,
     charts: Vec<(usize, chart::Reader)>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
@@ -669,6 +671,7 @@ fn worksheet<'g>(
         palette: g.styles.color_table(),
         drawing: vec![],
         obj_types: vec![],
+        obj_ids: vec![],
         open_chart: None,
         charts: vec![],
         filtered: false,
@@ -739,6 +742,57 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     if dropped_charts {
         report.warn(Warning::Charts);
     }
+    let raw = drawing::raw_shapes(&st.drawing);
+    // The anchored shapes and the Obj records come in the same order; with a different count the
+    // pairing is not trusted and no shape or comment box is placed.
+    let paired = raw.len() == st.obj_types.len() && raw.len() == st.obj_ids.len();
+    let mut skipped_shapes = false;
+    let mut boxes: HashMap<u16, ClientAnchor> = HashMap::new();
+    if paired {
+        for (i, s) in raw.iter().enumerate() {
+            let (ot, id) = (st.obj_types[i], st.obj_ids[i]);
+            if ot == notes::OT_NOTE {
+                boxes.insert(id, s.anchor);
+                continue;
+            }
+            if s.pib.is_some() || matches!(ot, 5 | 8) || s.shape_type == 0 {
+                continue;
+            }
+            let kind = match s.shape_type {
+                1 => ShapeKind::Rectangle,
+                2 => ShapeKind::RoundedRectangle,
+                3 => ShapeKind::Ellipse,
+                5 => ShapeKind::Triangle,
+                20 | 32 if s.arrow => ShapeKind::Arrow,
+                20 | 32 => ShapeKind::Line,
+                202 => ShapeKind::TextBox,
+                _ => {
+                    skipped_shapes = true;
+                    continue;
+                }
+            };
+            if st.sheet.shapes.len() >= MAX_PICTURES {
+                skipped_shapes = true;
+                continue;
+            }
+            let rgb = |c: Option<u32>| c.map_or(Color::Auto, Color::Rgb);
+            st.sheet.shapes.push(Shape {
+                anchor: s.anchor,
+                kind,
+                text: st.note_texts.get(&id).cloned().unwrap_or_default(),
+                fill: rgb(s.fill),
+                line: rgb(s.line),
+                filled: s.filled,
+                lined: s.lined,
+                // 12,700 EMUs to the point.
+                line_width_pt: s.line_width.map(|w| w as f32 / 12_700.0),
+                rotation: s.rotation,
+            });
+        }
+    }
+    if skipped_shapes {
+        report.warn(Warning::ShapesSkipped);
+    }
     let mut skipped_pictures = false;
     for shape in drawing::picture_shapes(&std::mem::take(&mut st.drawing)) {
         let blip = usize::try_from(shape.pib).ok().and_then(|i| i.checked_sub(1)).and_then(|i| st.g.blips.get(i)).cloned().flatten();
@@ -753,7 +807,8 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     // A Note names its text's object, whose TxO came earlier in the substream.
     for (cell, object, author, visible) in std::mem::take(&mut st.notes) {
         let text = st.note_texts.get(&object).cloned().unwrap_or_default();
-        st.sheet.notes.push(Note { cell, author, text, visible });
+        let anchor = boxes.get(&object).copied();
+        st.sheet.notes.push(Note { cell, author, text, visible, anchor });
     }
     if st.dropped > 0 {
         report.warn(Warning::CellsOutsideGrid(st.dropped));
@@ -997,8 +1052,10 @@ fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'
             let id = c.u16()?;
             if st.obj_types.len() < 65_536 {
                 st.obj_types.push(if ft == 0x15 { ot } else { 0 });
+                st.obj_ids.push(id);
             }
-            st.note_object = (ft == 0x15 && ot == notes::OT_NOTE).then_some(id);
+            // The TxO that follows holds this object's text: a comment's or a shape's.
+            st.note_object = (ft == 0x15).then_some(id);
         }
         // TxO: the text of the comment object just described.
         0x01B6 => {

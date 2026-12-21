@@ -56,8 +56,8 @@ pub use craft_sheet::{DEFAULT_PALETTE, quote_sheet, sheet_needs_quotes};
 pub use model::{
     Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, Chart, ChartKind, ChartSeries, ClientAnchor,
     Color, Column, ConditionRule, ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula,
-    HAlign, Hyperlink, Note, Operator, Pattern, Picture, Range, Row, Script, Sheet, Underline, VAlign, ValidationType, Value, View, Visibility,
-    Workbook,
+    HAlign, Hyperlink, Note, Operator, Pattern, Picture, Range, Row, Script, Shape, ShapeKind, Sheet, Underline, VAlign, ValidationType, Value, View,
+    Visibility, Workbook,
 };
 pub use read::{is_encrypted, is_xls, read, read_with, read_with_password};
 
@@ -125,6 +125,10 @@ pub enum Warning {
     /// CF12 records (Excel 2007 data bars, colour scales, icon sets) are not read.
     #[error("newer conditional formats (data bars, colour scales, icon sets) were not read")]
     ConditionalFormatting12,
+    /// Shapes that are not a rectangle, ellipse, triangle, line or text box (curves, polygons,
+    /// groups, form controls, WordArt, other AutoShapes) are not read.
+    #[error("some drawing shapes (curves, groups, controls and other AutoShapes) were not read")]
+    ShapesSkipped,
     /// Some Dv records could not be read: Excel would refuse them (an unknown alert style or
     /// operator, a formula or range list past the record), no range was left, a formula could not
     /// be decoded, or the sheet had more rules than the reader keeps.

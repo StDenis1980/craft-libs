@@ -393,3 +393,77 @@ fn a_chart_with_no_series_or_no_place_is_skipped_with_a_warning() {
     assert!(wb.sheets[0].charts.is_empty());
     assert!(report.warnings.iter().any(|w| w.contains("charts could not be read")), "{:?}", report.warnings);
 }
+
+/// Obj with FtCmo of the given object type (0x01 line, 0x02 rectangle, 0x06 text box, 0x19 comment, 0x1E drawing).
+fn obj_of(ot: u16, id: u16) -> Vec<u8> {
+    rec(0x005D, &cat(&[&u16s(&[0x15, 0x12, ot, id, 0x4011]), &[0; 12], &u16s(&[0, 0])]))
+}
+
+/// An anchored shape of a shape type, with properties (id, value) in order.
+fn autoshape(shape_type: u16, props: &[(u16, u32)], anchor: [u16; 8]) -> Vec<u8> {
+    let fsp = od((shape_type << 4) | 2, 0xF00A, &[0u8; 8]);
+    let opt_body: Vec<u8> = props.iter().flat_map(|(id, v)| cat(&[&id.to_le_bytes(), &v.to_le_bytes()])).collect();
+    let opt = od(((props.len() as u16) << 4) | 3, 0xF00B, &opt_body);
+    let a: Vec<u8> = std::iter::once(0u16).chain(anchor).flat_map(u16::to_le_bytes).collect();
+    od(0x000F, 0xF004, &cat(&[&fsp, &opt, &od(0, 0xF010, &a)]))
+}
+
+fn drawing_book(shapes: &[Vec<u8>], objects: &[u8]) -> (Workbook, Report) {
+    let dg = od(0x000F, 0xF002, &od(0x000F, 0xF003, &shapes.concat()));
+    book(&[], &cat(&[&rec(0x00EC, &dg), objects]))
+}
+
+#[test]
+fn reads_simple_shapes_their_colours_text_and_the_comment_box() {
+    use craft_xls::{Color, ShapeKind};
+    let shapes = [
+        // A rectangle with a plain red fill, a blue 2 pt outline and text.
+        autoshape(
+            1,
+            &[(0x0181, 0x0000_00FF), (0x01BF, 0x0010_0010), (0x01C0, 0x00FF_0000), (0x01CB, 25_400), (0x01FF, 0x0008_0008)],
+            [1, 0, 1, 0, 4, 0, 5, 0],
+        ),
+        // An ellipse the file says has no fill, turned 90 degrees.
+        autoshape(3, &[(0x0004, 90 << 16), (0x01BF, 0x0010_0000)], [6, 0, 1, 0, 8, 0, 3, 0]),
+        // A line with an arrowhead at its end.
+        autoshape(20, &[(0x01D1, 1)], [1, 0, 8, 0, 5, 0, 8, 0]),
+        // The box of a comment on C2: not a shape of the sheet, but the note's box.
+        autoshape(202, &[], [3, 0, 1, 0, 6, 0, 5, 0]),
+        // A curve: not read.
+        autoshape(0x9C, &[], [0, 0, 0, 0, 1, 0, 1, 0]),
+    ];
+    let objects = cat(&[
+        &obj_of(0x1E, 1),
+        &txo("Hello"),
+        &obj_of(0x1E, 2),
+        &obj_of(0x01, 3),
+        &obj_of(0x19, 4),
+        &txo("A comment"),
+        &note(1, 2, 0, 4, "me"),
+        &obj_of(0x1E, 5),
+    ]);
+    let (wb, report) = drawing_book(&shapes, &objects);
+    let s = &wb.sheets[0];
+    assert_eq!(s.shapes.len(), 3, "{:?}", report.warnings);
+    let rect = &s.shapes[0];
+    assert_eq!(rect.kind, ShapeKind::Rectangle);
+    assert_eq!((rect.text.as_str(), rect.fill, rect.line), ("Hello", Color::Rgb(0xFF0000), Color::Rgb(0x0000FF)));
+    assert_eq!((rect.filled, rect.lined, rect.line_width_pt), (Some(true), Some(true), Some(2.0)));
+    assert_eq!(rect.anchor, ClientAnchor { col1: 1, dx1: 0, row1: 1, dy1: 0, col2: 4, dx2: 0, row2: 5, dy2: 0 });
+    let oval = &s.shapes[1];
+    assert_eq!((oval.kind, oval.filled, oval.rotation), (ShapeKind::Ellipse, Some(false), 90.0));
+    assert_eq!(s.shapes[2].kind, ShapeKind::Arrow);
+    // The comment keeps its text, and gets the box that was drawn for it.
+    assert_eq!(s.notes.len(), 1);
+    assert_eq!(s.notes[0].text, "A comment");
+    assert_eq!(s.notes[0].anchor, Some(ClientAnchor { col1: 3, dx1: 0, row1: 1, dy1: 0, col2: 6, dx2: 0, row2: 5, dy2: 0 }));
+    assert!(report.warnings.iter().any(|w| w.contains("drawing shapes")), "{:?}", report.warnings);
+}
+
+#[test]
+fn shapes_are_not_placed_when_the_drawing_and_the_objects_disagree() {
+    // Two anchored shapes but one Obj record: which is which is unknown, so none is guessed.
+    let shapes = [autoshape(1, &[], [0, 0, 0, 0, 1, 0, 1, 0]), autoshape(3, &[], [2, 0, 2, 0, 3, 0, 3, 0])];
+    let (wb, _) = drawing_book(&shapes, &obj_of(0x1E, 1));
+    assert!(wb.sheets[0].shapes.is_empty());
+}

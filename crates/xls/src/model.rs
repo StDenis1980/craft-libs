@@ -116,6 +116,8 @@ pub struct Sheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Pictures placed on the sheet, in drawing order.
     pub pictures: Vec<Picture>,
+    /// Simple shapes (rectangles, ellipses, triangles, lines, text boxes), in drawing order.
+    pub shapes: Vec<Shape>,
     /// The AutoFilter's range: the sheet's `_FilterDatabase` name, when the sheet has an
     /// AutoFilterInfo record (the name can outlive the filter). The criteria are not read.
     pub autofilter: Option<Range>,
@@ -179,6 +181,8 @@ pub struct Note {
     pub text: String,
     /// Shown all the time, not only when the cell is pointed at.
     pub visible: bool,
+    /// Where the comment's box sits, when the drawing gives it (its size is the box's size).
+    pub anchor: Option<ClientAnchor>,
 }
 
 /// Where a picture sits: its top left and bottom right corners as a cell and a fraction of it
@@ -205,6 +209,39 @@ pub struct Picture {
     pub data: Arc<Vec<u8>>,
     /// `image/png`, `image/jpeg`, `image/x-emf`, `image/x-wmf` or `image/bmp`.
     pub mime: &'static str,
+}
+
+/// The simple shapes that are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Rectangle,
+    RoundedRectangle,
+    Ellipse,
+    Triangle,
+    Line,
+    /// A line with an arrowhead at its end.
+    Arrow,
+    TextBox,
+}
+
+/// A simple drawing shape, from the OfficeArt shape record and its Obj/TxO text. Text
+/// formatting, gradients, shadows, flips and connectors' glue are not read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub anchor: ClientAnchor,
+    pub kind: ShapeKind,
+    /// Empty when the shape has no text.
+    pub text: String,
+    /// `None`: the file gives no plain colour (the application's default applies).
+    pub fill: Color,
+    pub line: Color,
+    /// `Some(false)`: the file says the shape has no fill (outline).
+    pub filled: Option<bool>,
+    pub lined: Option<bool>,
+    /// Outline width in points.
+    pub line_width_pt: Option<f32>,
+    /// Degrees clockwise, in `[0, 360)`.
+    pub rotation: f32,
 }
 
 /// What a conditional format tests.
