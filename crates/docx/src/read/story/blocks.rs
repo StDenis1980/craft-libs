@@ -151,6 +151,27 @@ impl Reader<'_> {
         }
     }
 
+    /// A range marker standing between a table's rows or cells. An end goes to the end of the
+    /// cell before it; a start (and the end of a range still waiting there) to the next
+    /// paragraph read.
+    fn table_marker(&mut self, sc: &mut StoryCtx, e: &El, before: Option<&mut Cell>) {
+        let Some(o) = self.marker(e) else { return };
+        let ends_earlier_range = match &o {
+            InlineObject::BookmarkEnd { name } => !sc.pending.iter().any(|p| matches!(p, InlineObject::BookmarkStart { name: n } if n == name)),
+            InlineObject::CommentEnd { id } => !sc.pending.iter().any(|p| matches!(p, InlineObject::CommentStart { id: n } if n == id)),
+            InlineObject::PermEnd { id } => !sc.pending.iter().any(|p| matches!(p, InlineObject::PermStart { id: n, .. } if n == id)),
+            _ => false,
+        };
+        match before {
+            Some(cell) if ends_earlier_range => {
+                let waiting = std::mem::replace(&mut sc.pending, vec![o]);
+                self.flush_pending(sc, &mut cell.blocks);
+                sc.pending = waiting;
+            }
+            _ => sc.pending.push(o),
+        }
+    }
+
     pub(super) fn marker(&mut self, e: &El) -> Option<InlineObject> {
         let id = e.attr("w:id").map(str::trim).unwrap_or("").to_string();
         match e.name.as_str() {
@@ -378,8 +399,14 @@ impl Reader<'_> {
                 .collect();
         }
         let mut rows = Vec::new();
-        collect(t, "w:tr", &mut rows, &mut Vec::new(), 0);
-        for (tr, row_controls) in rows.into_iter().take(MAX_ROWS) {
+        let mut row_marks = Vec::new();
+        collect(t, "w:tr", &mut rows, &mut row_marks, &mut Vec::new(), 0);
+        let row_count = rows.len();
+        let mut row_marks = row_marks.into_iter().peekable();
+        for (tr_index, (tr, row_controls)) in rows.into_iter().take(MAX_ROWS).enumerate() {
+            while let Some((_, mark)) = row_marks.next_if(|(at, _)| *at <= tr_index) {
+                self.table_marker(sc, mark, table.rows.last_mut().and_then(|r| r.cells.last_mut()));
+            }
             let mut row = Row { props: tr.child("w:trPr").map(trpr).unwrap_or_default(), cells: Vec::new(), controls: row_controls };
             row.props.exceptions = tr.child("w:tblPrEx").map(|e| Box::new(self.pc.tblpr(e)));
             if let Some(ch) = tr.child("w:trPr").and_then(|p| p.child("w:trPrChange")) {
@@ -387,8 +414,15 @@ impl Reader<'_> {
                 row.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
             }
             let mut tcs = Vec::new();
-            collect(tr, "w:tc", &mut tcs, &mut Vec::new(), 0);
-            for (tc, cell_controls) in tcs.into_iter().take(MAX_COLS) {
+            let mut cell_marks = Vec::new();
+            collect(tr, "w:tc", &mut tcs, &mut cell_marks, &mut Vec::new(), 0);
+            let cell_count = tcs.len();
+            let mut cell_marks = cell_marks.into_iter().peekable();
+            for (tc_index, (tc, cell_controls)) in tcs.into_iter().take(MAX_COLS).enumerate() {
+                while let Some((_, mark)) = cell_marks.next_if(|(at, _)| *at <= tc_index) {
+                    let before = row.cells.last_mut().or_else(|| table.rows.last_mut().and_then(|r| r.cells.last_mut()));
+                    self.table_marker(sc, mark, before);
+                }
                 let (mut props, hcont) = tc
                     .child("w:tcPr")
                     .map(|p| tcpr(&self.pc, p))
@@ -408,9 +442,18 @@ impl Reader<'_> {
                 sc.in_cell = outer;
                 row.cells.push(Cell { props, blocks, controls: cell_controls });
             }
+            // After the row's last cell.
+            for (_, mark) in cell_marks.filter(|(at, _)| *at >= cell_count) {
+                let before = row.cells.last_mut().or_else(|| table.rows.last_mut().and_then(|r| r.cells.last_mut()));
+                self.table_marker(sc, mark, before);
+            }
             if !row.cells.is_empty() {
                 table.rows.push(row);
             }
+        }
+        // After the last row.
+        for (_, mark) in row_marks.filter(|(at, _)| *at >= row_count) {
+            self.table_marker(sc, mark, table.rows.last_mut().and_then(|r| r.cells.last_mut()));
         }
         if table.rows.is_empty() {
             return None;

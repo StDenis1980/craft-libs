@@ -174,7 +174,14 @@ fn children_of_choice(ac: &El) -> Option<&El> {
 /// Gather `name` children (rows, cells), looking through content controls, custom XML and the
 /// selected alternate-content branch; each with the content controls that open before it and how
 /// many close after it. `pending` holds controls opened but not yet given to an element.
-fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pending: &mut Vec<ContentControl>, depth: usize) {
+fn collect<'a>(
+    e: &'a El,
+    name: &str,
+    out: &mut Vec<(&'a El, ControlWrap)>,
+    marks: &mut Vec<(usize, &'a El)>,
+    pending: &mut Vec<ContentControl>,
+    depth: usize,
+) {
     if depth > 8 {
         return;
     }
@@ -187,7 +194,7 @@ fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pend
                 ctl.end_pr_xml = super::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
                 let before = out.len();
                 pending.push(ctl);
-                collect(c, name, out, pending, depth + 1);
+                collect(c, name, out, marks, pending, depth + 1);
                 let grew = out.len() > before;
                 match out.last_mut() {
                     Some((_, w)) if grew => w.close = w.close.saturating_add(1),
@@ -197,12 +204,18 @@ fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pend
                     }
                 }
             }
+        } else if matches!(
+            k.name.as_str(),
+            "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd"
+        ) {
+            // A range marker between rows or cells, with the number of rows or cells before it.
+            marks.push((out.len(), k));
         } else if k.name == "w:customXml" {
-            collect(k, name, out, pending, depth + 1);
+            collect(k, name, out, marks, pending, depth + 1);
         } else if k.name == "mc:AlternateContent"
             && let Some(branch) = children_of_choice(k)
         {
-            collect(branch, name, out, pending, depth + 1);
+            collect(branch, name, out, marks, pending, depth + 1);
         }
     }
 }
