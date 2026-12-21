@@ -34,6 +34,7 @@
 //! # }
 //! ```
 
+mod chart;
 mod cond;
 mod crypt;
 mod drawing;
@@ -53,9 +54,10 @@ pub mod testing;
 
 pub use craft_sheet::{DEFAULT_PALETTE, quote_sheet, sheet_needs_quotes};
 pub use model::{
-    Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, ClientAnchor, Color, Column, ConditionRule,
-    ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula, HAlign, Hyperlink, Note, Operator,
-    Pattern, Picture, Range, Row, Script, Sheet, Underline, VAlign, ValidationType, Value, View, Visibility, Workbook,
+    Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, Chart, ChartKind, ChartSeries, ClientAnchor,
+    Color, Column, ConditionRule, ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula,
+    HAlign, Hyperlink, Note, Operator, Pattern, Picture, Range, Row, Script, Sheet, Underline, VAlign, ValidationType, Value, View, Visibility,
+    Workbook,
 };
 pub use read::{is_encrypted, is_xls, read, read_with, read_with_password};
 
@@ -108,8 +110,9 @@ pub enum Warning {
     /// Some comment or drawing object records were shorter than they say and were skipped.
     #[error("some comment or object records were damaged and skipped")]
     DamagedObjects,
-    /// Charts embedded in a worksheet are not read.
-    #[error("charts were not read")]
+    /// Some charts embedded in a worksheet could not be read (no kind or series this reader knows,
+    /// or no place on the sheet) and were skipped.
+    #[error("some charts could not be read and were skipped")]
     Charts,
     /// Pictures in a format that is not read (PICT, TIFF), damaged ones, ones past the limits,
     /// and shapes that name a missing picture.

@@ -106,6 +106,8 @@ pub struct Sheet {
     pub print_titles: Option<String>,
     /// Data validation rules (Dv records), in file order.
     pub validations: Vec<DataValidation>,
+    /// Charts (the substreams after chart objects), in file order.
+    pub charts: Vec<Chart>,
     /// Hyperlinks (HLink records), in file order.
     pub hyperlinks: Vec<Hyperlink>,
     /// Cell comments (Note records with their text), in file order.
@@ -120,6 +122,39 @@ pub struct Sheet {
     /// The sheet has a FilterMode record: a filter (an AutoFilter or an advanced filter) is
     /// applied, so rows it hides differ from rows hidden by hand (`SUBTOTAL` skips them).
     pub filter_mode: bool,
+}
+
+/// What kind of chart. Bar is a horizontal or vertical bar chart (columns when vertical).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartKind {
+    Bar { horizontal: bool, stacked: bool, percent: bool },
+    Line { stacked: bool, percent: bool },
+    Area { stacked: bool, percent: bool },
+    Pie,
+    Doughnut,
+    Scatter,
+    Bubble,
+    Radar,
+}
+
+/// One series: references to its cells as formula text (`Sheet1!$B$2:$B$9`), or its name as text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChartSeries {
+    pub name: Option<String>,
+    pub name_ref: Option<String>,
+    pub values: Option<String>,
+    pub categories: Option<String>,
+}
+
+/// A chart object on a sheet, read from its substream ([MS-XLS] 2.1.7.20.5). Formatting, axis
+/// scaling, trendlines and the rest are not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chart {
+    pub anchor: ClientAnchor,
+    pub kind: ChartKind,
+    pub title: Option<String>,
+    pub legend: bool,
+    pub series: Vec<ChartSeries>,
 }
 
 /// A hyperlink (HLink, [MS-XLS] 2.4.140) on a range of cells.
