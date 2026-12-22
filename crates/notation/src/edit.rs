@@ -255,6 +255,32 @@ impl Editor {
     /// Gives a note or rest, with the rest of its chord, a new written length. What it frees is
     /// filled with rests; what it needs is taken from the rests of its voice that follow.
     pub fn set_length(&mut self, at: NoteRef, value: NoteValue, dots: u8) -> Result<(), EditError> {
+        let new = length_of(value, dots).ok_or(EditError::Unwritable)?;
+        let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
+        // A file counting in halves of a beat has no way to say a sixteenth until it counts finer.
+        let finer = (0..=10).map(|p| 1u64 << p).find(|k| (new.num() * divisions * 4 * k).is_multiple_of(new.den()));
+        let finer = finer.ok_or(EditError::Unwritable)?;
+        if finer == 1 {
+            return self.lengthen(at, value, dots);
+        }
+        let rescaled = xml::rescale(&self.text, at.part, finer).ok_or(EditError::Unwritable)?;
+        let old = self.set_text(rescaled)?;
+        match self.lengthen(at, value, dots) {
+            Ok(()) => {
+                // Counting finer and the new length are one thing to take back.
+                if let Some(last) = self.undo.last_mut() {
+                    *last = old;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.set_text(old)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn lengthen(&mut self, at: NoteRef, value: NoteValue, dots: u8) -> Result<(), EditError> {
         let mut edit = self.begin(at)?;
         let chosen = edit.slot(at)?;
         let measure = edit.measure(at.measure)?;

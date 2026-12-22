@@ -297,3 +297,41 @@ fn read_note(text: &str, range: Range<usize>) -> Option<NoteXml> {
         after: Vec::new(),
     })
 }
+
+/// The text with part `part` counting `by` times as many divisions to the beat.
+pub(crate) fn rescale(text: &str, part: usize, by: u64) -> Option<String> {
+    let mut events = Options::default().events(text.as_bytes());
+    let mut open = 0;
+    let mut parts = 0usize;
+    let mut numbers = Vec::new();
+    let mut counting = None;
+    loop {
+        let event = events.next().ok()?;
+        let span = events.span();
+        match event {
+            None => break,
+            Some(Event::Start { name, .. }) => {
+                if open == 1 && name == "part" {
+                    parts += 1;
+                }
+                if parts == part + 1 && matches!(name.as_str(), "divisions" | "duration" | "offset") {
+                    counting = Some(span.end);
+                }
+                open += 1;
+            }
+            Some(Event::End { .. }) => {
+                open -= 1;
+                if let Some(start) = counting.take() {
+                    numbers.push(start..span.start);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    let mut out = text.to_string();
+    for range in numbers.into_iter().rev() {
+        let old: i64 = text.get(range.clone())?.trim().parse().ok()?;
+        out.replace_range(range, &old.checked_mul(i64::try_from(by).ok()?)?.to_string());
+    }
+    Some(out)
+}

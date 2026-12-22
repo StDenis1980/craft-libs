@@ -181,3 +181,17 @@ fn a_note_written_with_a_length_is_one_step_to_undo() {
     assert!(editor.undo().unwrap() && !editor.can_undo());
     assert_eq!(text(&editor), RHYTHM);
 }
+
+#[test]
+fn a_file_that_counts_coarsely_counts_finer_for_a_short_note() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    // Two divisions to the quarter cannot say a sixteenth.
+    editor.set_length(at(0, 2), NoteValue::N16, 0).unwrap();
+    assert!(text(&editor).contains("<divisions>4</divisions>"));
+    let sixteenths = |t: craft_notation::Time| t.num() * 16 / t.den();
+    let events = &editor.import().score.parts[0].measures[0].events;
+    assert_eq!(events.iter().map(|e| sixteenths(e.duration)).sum::<u64>(), 16, "the measure stays full");
+    assert_eq!(sixteenths(events[2].duration), 1);
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+    assert_eq!(text(&editor), RHYTHM);
+}
