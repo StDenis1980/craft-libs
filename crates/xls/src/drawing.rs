@@ -237,6 +237,111 @@ fn shape_anchor(sp: &[u8]) -> Option<ClientAnchor> {
     None
 }
 
+/// One shape with a client anchor, as the drawing stores it ([MS-ODRAW] 2.2.40 OfficeArtSpContainer):
+/// its type, its picture if it shows one, and the few properties of a simple shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RawShape {
+    pub anchor: ClientAnchor,
+    /// The shape type (FSP instance): 1 rectangle, 2 rounded rectangle, 3 ellipse, 5 triangle,
+    /// 20 line, 32 straight connector, 202 text box, 75 picture.
+    pub shape_type: u16,
+    pub pib: Option<u32>,
+    /// `0xRRGGBB`, when the file gives a plain colour (not a palette index or a scheme colour).
+    pub fill: Option<u32>,
+    pub filled: Option<bool>,
+    pub line: Option<u32>,
+    pub lined: Option<bool>,
+    /// Outline width in EMUs.
+    pub line_width: Option<u32>,
+    /// The line ends in an arrowhead.
+    pub arrow: bool,
+    /// Degrees clockwise, in `[0, 360)`.
+    pub rotation: f32,
+}
+
+/// Anchored shapes of a sheet's drawing in drawing order: each is the shape of the sheet's next
+/// Obj record (the same order as [`anchors`]).
+pub(crate) fn raw_shapes(dg: &[u8]) -> Vec<RawShape> {
+    let mut out = Vec::new();
+    collect_raw(dg, 0, &mut out);
+    out
+}
+
+fn collect_raw(b: &[u8], depth: usize, out: &mut Vec<RawShape>) {
+    if depth > MAX_DEPTH || out.len() >= 65_536 {
+        return;
+    }
+    for (vi, ty, body) in children(b) {
+        if ty == 0xF004 {
+            if let Some(s) = raw_shape(body) {
+                out.push(s);
+            }
+        } else if vi & 0x0F == 0x0F {
+            collect_raw(body, depth + 1, out);
+        }
+    }
+}
+
+/// A plain RGB colour property: red, green, blue, then a flags byte that is zero for a colour
+/// that is not a palette index, a scheme colour or a system one.
+fn plain_rgb(v: u32) -> Option<u32> {
+    let [r, g, b, flags] = v.to_le_bytes();
+    (flags == 0).then(|| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
+}
+
+/// A boolean property of a group (`value` holds the bits, the high half says which are set): the
+/// bit `bit`, when the file states it.
+fn stated(v: u32, bit: u32) -> Option<bool> {
+    (v >> 16 & bit != 0).then_some(v & bit != 0)
+}
+
+fn raw_shape(sp: &[u8]) -> Option<RawShape> {
+    let mut s = RawShape {
+        anchor: ClientAnchor::default(),
+        shape_type: 0,
+        pib: None,
+        fill: None,
+        filled: None,
+        line: None,
+        lined: None,
+        line_width: None,
+        arrow: false,
+        rotation: 0.0,
+    };
+    let mut anchor = None;
+    for (vi, ty, body) in children(sp) {
+        match ty {
+            0xF00A => s.shape_type = vi >> 4,
+            0xF00B => {
+                for p in body.chunks(6).take(usize::from(vi >> 4)) {
+                    let [a, b, c, d, e, f] = *p else { continue };
+                    let value = u32::from_le_bytes([c, d, e, f]);
+                    match u16::from_le_bytes([a, b]) & 0x3FFF {
+                        0x0004 => {
+                            // Fixed-point 16.16 degrees.
+                            s.rotation = (f64::from(value as i32) / 65_536.0).rem_euclid(360.0) as f32;
+                        }
+                        0x0104 => s.pib = Some(value).filter(|p| *p > 0),
+                        0x0181 => s.fill = plain_rgb(value),
+                        // fFilled
+                        0x01BF => s.filled = stated(value, 0x10),
+                        0x01C0 => s.line = plain_rgb(value),
+                        0x01CB => s.line_width = Some(value),
+                        0x01D1 => s.arrow |= value != 0,
+                        // fLine
+                        0x01FF => s.lined = stated(value, 0x08),
+                        _ => {}
+                    }
+                }
+            }
+            0xF010 => anchor = shape_anchor(sp),
+            _ => {}
+        }
+    }
+    s.anchor = anchor?;
+    Some(s)
+}
+
 fn walk(b: &[u8], depth: usize, out: &mut Vec<PictureShape>) {
     if depth > MAX_DEPTH {
         return;
