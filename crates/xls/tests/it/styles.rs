@@ -333,3 +333,133 @@ fn hostile_formatting_records_never_panic() {
         let _ = read_xls(&compound("Workbook", &stream[..cut]));
     }
 }
+
+// XFExt colours and the workbook theme.
+
+/// An ExtProp holding a FullColorExt: `kind` the property, then how the colour is named, its tint
+/// (thousandths of 32767) and its value.
+fn ext_color(kind: u16, xclr: u16, tint: i16, value: u32) -> Vec<u8> {
+    let mut p = u16s(&[kind, 20, xclr, tint as u16]);
+    p.extend_from_slice(&value.to_le_bytes());
+    p.extend_from_slice(&[0; 8]);
+    p
+}
+
+/// An XFExt record for XF `ixfe` with these properties.
+fn xfext(ixfe: u16, props: &[Vec<u8>]) -> Vec<u8> {
+    let mut p = u16s(&[0x087D, 0, 0, 0, 0, 0, 0, ixfe, 0, props.len() as u16]);
+    for prop in props {
+        p.extend_from_slice(prop);
+    }
+    rec(0x087D, &p)
+}
+
+/// A zip file (stored, one entry) named `name`.
+fn zip_of(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut z = Vec::new();
+    let mut local = b"PK\x03\x04".to_vec();
+    local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    local.extend_from_slice(&0u32.to_le_bytes()); // crc, unchecked
+    local.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    local.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(name.as_bytes());
+    local.extend_from_slice(data);
+    z.extend_from_slice(&local);
+    let mut cd = b"PK\x01\x02".to_vec();
+    cd.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&[0; 12]);
+    cd.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    cd.extend_from_slice(name.as_bytes());
+    let cd_at = z.len() as u32;
+    z.extend_from_slice(&cd);
+    z.extend_from_slice(b"PK\x05\x06");
+    z.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
+    z.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    z.extend_from_slice(&cd_at.to_le_bytes());
+    z.extend_from_slice(&0u16.to_le_bytes());
+    z
+}
+
+/// Fonts, a style XF, a cell XF with a solid palette fill and a red border, XFExt records and an
+/// optional Theme record, with one number cell using the cell XF.
+fn ext_book(ext: Vec<u8>, theme: Option<Vec<u8>>) -> Vec<u8> {
+    let mut f = default_fonts();
+    f.push(xf(0, 0, STYLE, plain()));
+    f.push(xf(0, 0, CELL, XfData { fls: 1, fore: 10, back: 9, dg: [1; 5], icv: [10; 5], ..plain() }));
+    f.push(ext);
+    f.extend(theme);
+    workbook(&f, &[number(0, 0, 1, 1.0)])
+}
+
+#[test]
+fn xfext_rgb_colours_replace_the_palette_approximations() {
+    let ext = xfext(
+        1,
+        &[ext_color(0x0004, 2, 0, 0x33_22_11), ext_color(0x0009, 2, 0, 0x03_02_01), ext_color(0x000D, 2, 0, 0x0A_0B_0C), ext_color(0x0007, 1, 0, 12)],
+    );
+    let wb = read_xls(&compound("Workbook", &ext_book(ext, None))).unwrap().0;
+    let f = style_at(&wb, "A1");
+    // The RGB value's bytes are red, green, blue: 11 22 33 is 0x112233.
+    assert_eq!(f.fill.fg, Color::Rgb(0x112233));
+    assert_eq!(f.borders.left.color, Color::Rgb(0x010203));
+    assert_eq!(f.font.color, Color::Rgb(0x0C0B0A), "0x0A0B0C as a little-endian word is blue, green, red");
+    assert_eq!(f.borders.top.color, Color::Rgb(DEFAULT_PALETTE[12]), "an indexed colour comes from the palette");
+    // What XFExt does not state keeps the XF's own colour.
+    assert_eq!(f.borders.right.color, Color::Rgb(DEFAULT_PALETTE[10]));
+}
+
+#[test]
+fn xfext_theme_colours_follow_the_workbooks_theme_and_the_tint() {
+    // Theme index 5 is accent2: C0504D in the Office 2007 theme, which applies without a Theme record.
+    let ext = xfext(1, &[ext_color(0x0004, 3, 0, 5)]);
+    let wb = read_xls(&compound("Workbook", &ext_book(ext.clone(), None))).unwrap().0;
+    assert_eq!(style_at(&wb, "A1").fill.fg, Color::Rgb(0xC0504D));
+    // A custom theme in the Theme record names its own accent2.
+    let xml = r#"<a:theme><a:clrScheme name="x"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:accent2><a:srgbClr val="00FF00"/></a:accent2></a:clrScheme></a:theme>"#;
+    let mut theme = u16s(&[0x0896, 0, 0, 0, 0, 0]);
+    theme.extend_from_slice(&0u32.to_le_bytes());
+    theme.extend(zip_of("theme/theme/theme1.xml", xml.as_bytes()));
+    let wb = read_xls(&compound("Workbook", &ext_book(ext, Some(rec(0x0896, &theme))))).unwrap().0;
+    assert_eq!(style_at(&wb, "A1").fill.fg, Color::Rgb(0x00FF00));
+    // A tint lightens (positive) or darkens (negative) the colour.
+    let lum = |c: Color| match c {
+        Color::Rgb(v) => (v >> 16 & 0xFF) + (v >> 8 & 0xFF) + (v & 0xFF),
+        Color::Auto => 0,
+    };
+    let fg = |tint: i16| {
+        let ext = xfext(1, &[ext_color(0x0004, 3, tint, 5)]);
+        style_at(&read_xls(&compound("Workbook", &ext_book(ext, None))).unwrap().0, "A1").fill.fg
+    };
+    assert!(lum(fg(16000)) > lum(fg(0)) && lum(fg(0)) > lum(fg(-16000)));
+}
+
+#[test]
+fn damaged_xfext_and_theme_records_are_ignored() {
+    let good = xfext(1, &[ext_color(0x0004, 2, 0, 0x33_22_11)]);
+    let plain_fill = |ext: Vec<u8>, theme: Option<Vec<u8>>| {
+        let wb = read_xls(&compound("Workbook", &ext_book(ext, theme))).unwrap().0;
+        style_at(&wb, "A1").fill.fg
+    };
+    let palette_fg = Color::Rgb(DEFAULT_PALETTE[10]);
+    // Truncated at every length, an XFExt record never panics and never invents a colour.
+    for cut in 0..good.len() - 4 {
+        let c = plain_fill(rec(0x087D, &good[4..4 + cut]), None);
+        assert!(c == palette_fg || c == Color::Rgb(0x112233), "cut {cut}: {c:?}");
+    }
+    // An XF index that does not exist, a colour kind that names nothing, a theme index out of range.
+    assert_eq!(plain_fill(xfext(99, &[ext_color(0x0004, 2, 0, 0x33_22_11)]), None), palette_fg);
+    assert_eq!(plain_fill(xfext(1, &[ext_color(0x0004, 4, 0, 0)]), None), palette_fg);
+    assert_eq!(plain_fill(xfext(1, &[ext_color(0x0004, 3, 0, 99)]), None), palette_fg);
+    // Theme bytes that are not a package leave the default theme in place.
+    let mut theme = u16s(&[0x0896, 0, 0, 0, 0, 0]);
+    theme.extend_from_slice(&0u32.to_le_bytes());
+    theme.extend_from_slice(b"not a zip");
+    let c = plain_fill(xfext(1, &[ext_color(0x0004, 3, 0, 5)]), Some(rec(0x0896, &theme)));
+    assert_eq!(c, Color::Rgb(0xC0504D));
+}
