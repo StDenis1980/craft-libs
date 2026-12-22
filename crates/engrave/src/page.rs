@@ -303,7 +303,10 @@ impl Layout<'_> {
             let number = staff.unwrap_or(1);
             self.staves.iter().position(|s| s.part == p && s.number == number).and_then(|i| tops.get(i)).copied()
         };
-        for direction in &measure.directions {
+        // In time order: a file may write a later mark, such as a pedal release, first.
+        let mut directions: Vec<_> = measure.directions.iter().collect();
+        directions.sort_by_key(|d| d.onset);
+        for direction in directions {
             let Some(top) = row(direction.staff) else { continue };
             let x = slot.note_x(spacing, direction.onset);
             match &direction.kind {
@@ -406,6 +409,11 @@ fn pedal(mark: &str, lined: bool, at: Point, open: Entry<usize, PedalLine>, out:
             let from = open.remove();
             out.push(line(from.x, from.y, x.max(from.x), from.y));
             out.push(line(x.max(from.x), from.y, x.max(from.x), from.y - 1.0));
+        }
+        // A lined change with no line down, as after a release at the same moment, takes the
+        // pedal again without a sign.
+        ("change", Entry::Vacant(open)) if lined => {
+            open.insert(PedalLine { x, y });
         }
         ("change", Entry::Vacant(_)) => {
             out.push(glyph(glyph::PEDAL_UP, x - 1.0));
@@ -574,7 +582,7 @@ impl Layout<'_> {
         let announced = if coming.is_some() { 3.0 } else { 0.0 };
         let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full.
-        let stretch = if line.justify || notes > free * 0.7 { free / notes.max(1.0) } else { 1.0 };
+        let stretch = if line.justify || notes > free * 0.5 { free / notes.max(1.0) } else { 1.0 };
         for &index in line.measures {
             let Some(spacing) = line.spacings.get(index) else { continue };
             let width = spacing.lead + spacing.notes * stretch;
@@ -594,7 +602,9 @@ impl Layout<'_> {
             }
         }
         for pedal in carry.pedals.values_mut() {
-            sheet.items.push(Item::Line { x1: pedal.x, y1: pedal.y, x2: self.right(), y2: pedal.y, width: 0.12 });
+            if pedal.x < self.right() - 0.5 {
+                sheet.items.push(Item::Line { x1: pedal.x, y1: pedal.y, x2: self.right(), y2: pedal.y, width: 0.12 });
+            }
             pedal.y -= line.top;
         }
         if let (Some(top), Some(first)) = (tops.first(), line.measures.first())

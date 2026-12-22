@@ -31,7 +31,7 @@ pub fn chord_name(harmony: &Harmony) -> String {
         "diminished" => "°",
         "augmented" => "aug",
         "diminished-seventh" => "°⁷",
-        "half-diminished" => "m⁷♭⁵",
+        "half-diminished" => "ø⁷",
         "suspended-fourth" => "sus4",
         "suspended-second" => "sus2",
         "major-sixth" => "⁶",
