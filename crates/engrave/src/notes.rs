@@ -127,6 +127,8 @@ pub struct StaffNotes<'a> {
 pub struct Anchored<'a> {
     pub event: &'a Event,
     pub points: Vec<(Pitch, Point)>,
+    /// Every notehead, pitched or not, with its middle.
+    pub heads: Vec<(&'a Note, f32, f32)>,
     pub outer: Point,
 }
 
@@ -310,7 +312,7 @@ fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) {
     }
 }
 
-fn heads(p: &Placed, top: f32, out: &mut Vec<Item>) -> Vec<(Pitch, Point)> {
+fn heads<'a>(p: &Placed<'a>, top: f32, out: &mut Vec<Item>, drawn: &mut Vec<(&'a Note, f32, f32)>) -> Vec<(Pitch, Point)> {
     let mut points = Vec::new();
     let mut previous = None;
     let mut shifted = false;
@@ -321,6 +323,7 @@ fn heads(p: &Placed, top: f32, out: &mut Vec<Item>) -> Vec<(Pitch, Point)> {
         let x = p.x + if shifted { HEAD * p.scale() * if p.up { 1.0 } else { -1.0 } } else { 0.0 };
         let y = y_of(top, *position);
         out.push(Item::Glyph { x, y, code: glyph::notehead(p.value), scale: p.scale() });
+        drawn.push((note, x + HEAD * p.scale() / 2.0, y));
         if let Some(code) = note.accidental.as_deref().and_then(glyph::accidental) {
             out.push(Item::Glyph { x: p.x - 1.25 * p.scale(), y, code, scale: p.scale() });
         }
@@ -480,12 +483,13 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
             continue;
         }
         ledgers(p, staff.top, out);
-        let points = heads(p, staff.top, out);
+        let mut drawn = Vec::new();
+        let points = heads(p, staff.top, out, &mut drawn);
         stem(p, staff.top, ends.get(&i).copied(), out);
         articulations(p, staff.top, out);
         // The slur end sits on the side away from the stem.
         let y = y_of(staff.top, if p.up { p.low() } else { p.high() }) + if p.up { 0.8 } else { -0.8 };
-        anchored.push(Anchored { event: p.event, points, outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up } });
+        anchored.push(Anchored { event: p.event, points, heads: drawn, outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up } });
     }
     tuplets(&placed, staff.top, &beams, &ends, out);
     anchored

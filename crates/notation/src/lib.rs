@@ -1,5 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 //! A score model for music notation, and a MusicXML importer that fills it.
+//! [`Editor`] changes a score by patching its file, so nothing the model lacks is lost.
 //!
 //! The model holds what a score *says* (pitches, durations, voices, marks), not where it is drawn.
 //! [`import_musicxml`] reports what it could not keep in [`Import::skipped`], so a caller can tell
@@ -21,10 +22,12 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod edit;
 mod model;
 mod musicxml;
 mod time;
 
+pub use edit::{EditError, Editor, NoteRef, PitchChange};
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use time::Time;

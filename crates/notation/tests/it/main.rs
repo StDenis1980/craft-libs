@@ -1,5 +1,7 @@
 use craft_notation::{ChangeKind, DirectionKind, Error, Time, import_musicxml};
 
+mod edit;
+
 const DUET: &str = include_str!("data/duet.musicxml");
 
 fn time(num: u64, den: u64) -> Option<Time> {

@@ -4,12 +4,12 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
-use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, Part, Pitch, Score, Time};
+use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef, Part, Pitch, Score, Time};
 
 use crate::chord::chord_name;
 use crate::measure::{Spacing, space};
 use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
-use crate::{Anchor, Error, Item, Options, Page, glyph};
+use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
 const MAX_MEASURES: usize = 10_000;
 const MAX_EVENTS: usize = 500_000;
@@ -199,6 +199,7 @@ fn curve(from: Open, to: Point, system: usize, bounds: (f32, f32), out: &mut Vec
 #[derive(Default)]
 struct Sheet {
     items: Vec<Item>,
+    heads: Vec<Head>,
     /// Parts of curves that started on an earlier system, drawn where they started.
     earlier: Vec<Item>,
 }
@@ -294,6 +295,13 @@ impl Layout<'_> {
         }
         let staff = StaffNotes { top, xs, clefs, events, left: slot.x + slot.lead, width: slot.width - slot.lead };
         let anchored = notes::draw(&staff, top + words, &mut sheet.items);
+        // Notes are counted through the whole measure, the other staves' included.
+        for &(note, x, y) in anchored.iter().flat_map(|a| &a.heads) {
+            let index = measure.events.iter().flat_map(|e| &e.notes).position(|n| std::ptr::eq(n, note));
+            if let Some(index) = index {
+                sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index } });
+            }
+        }
         self.join_curves(&anchored, p, slot, carry, sheet);
     }
 
@@ -767,7 +775,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
             }
         }
         page_marks(score, options, index + 1, &mut sheet.items);
-        pages.push(Page { items: std::mem::take(&mut sheet.items) });
+        pages.push(Page { items: std::mem::take(&mut sheet.items), heads: std::mem::take(&mut sheet.heads) });
     }
     Ok(pages)
 }

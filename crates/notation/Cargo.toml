@@ -17,3 +17,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 craft-score.workspace = true
+craft-zip.workspace = true
