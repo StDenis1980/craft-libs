@@ -18,6 +18,10 @@ and a file saved without edits is the file that was opened. It changes written p
 semitone or octave), moves tied notes together, keeps the accidentals around a change right,
 writes and deletes notes, changes their length keeping the measure full, and can undo and redo.
 
+`new_score` writes the file of an empty score (instruments from `INSTRUMENTS`, key, meter, number
+of measures), and `Editor::append_measure` / `remove_last_measure` change its length at the end.
+Only a last measure with no notes can be removed.
+
 ## What is kept
 
 Title, composer, parts and their staff count; keys, meters and clefs; notes, chords, rests, voices,

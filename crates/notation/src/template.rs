@@ -1,0 +1,142 @@
+//! Writing the MusicXML of an empty score.
+
+use std::fmt::Write as _;
+
+/// Divisions per quarter note: fine enough for a 1024th.
+const DIVISIONS: u32 = 256;
+const MAX_PARTS: usize = 64;
+const MAX_MEASURES: u32 = 2000;
+
+/// An instrument a new score can be written for.
+#[derive(Debug)]
+pub struct Instrument {
+    /// Stays the same whatever language the names are shown in.
+    pub id: &'static str,
+    /// In English.
+    pub name: &'static str,
+    /// Sign and line of each staff's clef, from the top staff, with the octaves it sounds away.
+    clefs: &'static [(&'static str, u8, i8)],
+    /// Written to sounding pitch: diatonic steps, semitones, octaves.
+    transpose: (i8, i8, i8),
+    /// Added to the key signature to give the one the player reads.
+    key_shift: i8,
+}
+
+const fn instrument(id: &'static str, name: &'static str, clefs: &'static [(&'static str, u8, i8)]) -> Instrument {
+    Instrument { id, name, clefs, transpose: (0, 0, 0), key_shift: 0 }
+}
+
+const fn transposing(mut base: Instrument, transpose: (i8, i8, i8), key_shift: i8) -> Instrument {
+    base.transpose = transpose;
+    base.key_shift = key_shift;
+    base
+}
+
+const TREBLE: &[(&str, u8, i8)] = &[("G", 2, 0)];
+const BASS: &[(&str, u8, i8)] = &[("F", 4, 0)];
+
+pub const INSTRUMENTS: [Instrument; 16] = [
+    instrument("piano", "Piano", &[("G", 2, 0), ("F", 4, 0)]),
+    instrument("voice", "Voice", TREBLE),
+    instrument("flute", "Flute", TREBLE),
+    instrument("oboe", "Oboe", TREBLE),
+    transposing(instrument("clarinet", "Clarinet in B♭", TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("alto-sax", "Alto Saxophone", TREBLE), (-5, -9, 0), 3),
+    transposing(instrument("tenor-sax", "Tenor Saxophone", TREBLE), (-1, -2, -1), 2),
+    transposing(instrument("trumpet", "Trumpet in B♭", TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("horn", "Horn in F", TREBLE), (-4, -7, 0), 1),
+    instrument("trombone", "Trombone", BASS),
+    instrument("violin", "Violin", TREBLE),
+    instrument("viola", "Viola", &[("C", 3, 0)]),
+    instrument("cello", "Cello", BASS),
+    transposing(instrument("double-bass", "Double Bass", BASS), (0, 0, -1), 0),
+    instrument("guitar", "Guitar", &[("G", 2, -1)]),
+    transposing(instrument("bass-guitar", "Bass Guitar", BASS), (0, 0, -1), 0),
+];
+
+/// What a new score is made of.
+#[derive(Debug)]
+pub struct NewScore<'a> {
+    pub title: &'a str,
+    pub composer: &'a str,
+    /// From the top: each instrument and the name its staff is given.
+    pub parts: Vec<(&'static Instrument, String)>,
+    /// Sharps (positive) or flats (negative) of the sounding key, from -7 to 7.
+    pub fifths: i8,
+    pub beats: u8,
+    pub beat_type: u8,
+    pub measures: u32,
+}
+
+/// The MusicXML of a score with every measure empty, or `None` for a meter, key or size that
+/// cannot be written.
+pub fn new_score(score: &NewScore) -> Option<String> {
+    let meter_ok = (1..=32).contains(&score.beats) && [1, 2, 4, 8, 16, 32].contains(&score.beat_type);
+    let size_ok = (1..=MAX_PARTS).contains(&score.parts.len()) && (1..=MAX_MEASURES).contains(&score.measures);
+    if !meter_ok || !size_ok || !(-7..=7).contains(&score.fifths) {
+        return None;
+    }
+    let length = u32::from(score.beats) * DIVISIONS * 4 / u32::from(score.beat_type);
+    let esc = craft_xml::esc;
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n");
+    // Writing to a string cannot fail.
+    let _ = writeln!(xml, "  <work><work-title>{}</work-title></work>", esc(score.title));
+    if !score.composer.is_empty() {
+        let _ = writeln!(xml, "  <identification><creator type=\"composer\">{}</creator></identification>", esc(score.composer));
+    }
+    xml.push_str("  <part-list>\n");
+    for (i, (_, name)) in score.parts.iter().enumerate() {
+        let _ = writeln!(xml, "    <score-part id=\"P{}\"><part-name>{}</part-name></score-part>", i + 1, esc(name));
+    }
+    xml.push_str("  </part-list>\n");
+    for (i, (instrument, _)) in score.parts.iter().enumerate() {
+        let _ = writeln!(xml, "  <part id=\"P{}\">", i + 1);
+        // A key moved past seven signs is written as its other spelling.
+        let mut fifths = score.fifths + instrument.key_shift;
+        if fifths > 7 {
+            fifths -= 12;
+        }
+        let staves = instrument.clefs.len();
+        for number in 1..=score.measures {
+            let _ = writeln!(xml, "    <measure number=\"{number}\">");
+            if number == 1 {
+                let _ = write!(xml, "      <attributes>\n        <divisions>{DIVISIONS}</divisions>\n        <key><fifths>{fifths}</fifths></key>\n");
+                let _ = writeln!(xml, "        <time><beats>{}</beats><beat-type>{}</beat-type></time>", score.beats, score.beat_type);
+                if staves > 1 {
+                    let _ = writeln!(xml, "        <staves>{staves}</staves>");
+                }
+                for (staff, (sign, line, octave)) in instrument.clefs.iter().enumerate() {
+                    let numbered = if staves > 1 { format!(" number=\"{}\"", staff + 1) } else { String::new() };
+                    let octave = if *octave == 0 { String::new() } else { format!("<clef-octave-change>{octave}</clef-octave-change>") };
+                    let _ = writeln!(xml, "        <clef{numbered}><sign>{sign}</sign><line>{line}</line>{octave}</clef>");
+                }
+                let (diatonic, chromatic, octave) = instrument.transpose;
+                if instrument.transpose != (0, 0, 0) {
+                    let octave = if octave == 0 { String::new() } else { format!("<octave-change>{octave}</octave-change>") };
+                    let _ = writeln!(xml, "        <transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic>{octave}</transpose>");
+                }
+                xml.push_str("      </attributes>\n");
+            }
+            for staff in 1..=staves {
+                if staff > 1 {
+                    let _ = writeln!(xml, "      <backup><duration>{length}</duration></backup>");
+                }
+                xml.push_str(&measure_rest(length, staff, staves));
+            }
+            if number == score.measures {
+                xml.push_str("      <barline location=\"right\"><bar-style>light-heavy</bar-style></barline>\n");
+            }
+            xml.push_str("    </measure>\n");
+        }
+        xml.push_str("  </part>\n");
+    }
+    xml.push_str("</score-partwise>\n");
+    Some(xml)
+}
+
+/// A line holding a rest that fills its measure.
+pub(crate) fn measure_rest(length: u32, staff: usize, staves: usize) -> String {
+    let voice = (staff - 1) * 4 + 1;
+    let number = if staves > 1 { format!("<staff>{staff}</staff>") } else { String::new() };
+    format!("      <note><rest measure=\"yes\"/><duration>{length}</duration><voice>{voice}</voice>{number}</note>\n")
+}

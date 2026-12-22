@@ -195,3 +195,46 @@ fn a_file_that_counts_coarsely_counts_finer_for_a_short_note() {
     assert!(editor.undo().unwrap() && !editor.can_undo());
     assert_eq!(text(&editor), RHYTHM);
 }
+
+#[test]
+fn a_new_score_is_empty_readable_and_grows_by_measures() {
+    let pick = |id: &str| craft_notation::INSTRUMENTS.iter().find(|i| i.id == id).unwrap();
+    let score = craft_notation::NewScore {
+        title: "A & B",
+        composer: "",
+        parts: vec![(pick("clarinet"), "Cl.".into()), (pick("piano"), "Piano".into())],
+        fifths: 6,
+        beats: 5,
+        beat_type: 4,
+        measures: 2,
+    };
+    let xml = craft_notation::new_score(&score).unwrap();
+    let mut editor = Editor::open(xml.clone().into_bytes()).unwrap();
+    let import = editor.import();
+    assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+    assert_eq!((import.score.title.as_str(), import.score.parts[1].staves), ("A & B", 2));
+    // Six sharps, read two further round, are written as four flats.
+    assert!(xml.contains("<fifths>-4</fifths>") && xml.contains("<fifths>6</fifths>"));
+
+    let lengths = |editor: &Editor| -> Vec<usize> { editor.import().score.parts.iter().map(|p| p.measures.len()).collect() };
+    editor.append_measure().unwrap();
+    assert_eq!(lengths(&editor), [3, 3]);
+    let longer = text(&editor);
+    assert_eq!(longer.matches("light-heavy").count(), 2, "the final barline moved, one for each part");
+    assert!(longer.rfind("light-heavy") > longer.rfind("number=\"3\""));
+    editor.remove_last_measure().unwrap();
+    assert_eq!(lengths(&editor), [2, 2]);
+    assert_eq!(text(&editor).matches("light-heavy").count(), 2);
+
+    // A letter on a measure rest that no single note can fill still writes a note.
+    editor.write(at(0, 0), Step::C, None).unwrap();
+    assert_eq!(notes(&editor).len(), 1);
+    editor.remove_last_measure().unwrap();
+    assert!(editor.remove_last_measure().is_err(), "a measure with a note stays");
+}
+
+#[test]
+fn a_new_score_that_cannot_be_written_is_refused() {
+    let score = craft_notation::NewScore { title: "", composer: "", parts: Vec::new(), fifths: 0, beats: 4, beat_type: 4, measures: 1 };
+    assert!(craft_notation::new_score(&score).is_none());
+}

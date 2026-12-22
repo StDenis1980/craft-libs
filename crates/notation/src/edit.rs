@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use craft_xml::Options;
 
+use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
@@ -60,6 +61,10 @@ pub enum EditError {
     NoRoom,
     #[error("this length cannot be written here")]
     Unwritable,
+    #[error("a measure cannot be added to this score")]
+    CannotAdd,
+    #[error("only an empty last measure can be removed")]
+    NotEmpty,
 }
 
 pub struct Editor {
@@ -216,7 +221,15 @@ impl Editor {
             },
             None => false,
         };
-        let written = self.change_pitch(at, PitchChange::Letter(step));
+        let mut written = self.change_pitch(at, PitchChange::Letter(step));
+        // A measure of five quarters has no single note to fill it: write a quarter.
+        if rest && matches!(written, Err(EditError::Unwritable)) {
+            self.set_length(at, NoteValue::Quarter, 0)?;
+            written = self.change_pitch(at, PitchChange::Letter(step));
+            if written.is_ok() {
+                self.undo.pop();
+            }
+        }
         if lengthened && written.is_ok() {
             // The pitch and the length are one thing to take back.
             self.undo.pop();
@@ -344,6 +357,28 @@ impl Editor {
         }
         let edits = edit.finish();
         self.apply(edits)
+    }
+
+    /// Adds an empty measure at the end of every part.
+    pub fn append_measure(&mut self) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::append(&self.text).ok_or(EditError::CannotAdd)?;
+        self.replace_all(text)
+    }
+
+    /// Removes the last measure, if no part has a note in it.
+    pub fn remove_last_measure(&mut self) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::remove_last(&self.text).ok_or(EditError::NotEmpty)?;
+        self.replace_all(text)
+    }
+
+    fn replace_all(&mut self, text: String) -> Result<(), EditError> {
+        self.apply(vec![(0..self.text.len(), text)])
     }
 
     fn begin(&self, at: NoteRef) -> Result<Edit<'_>, EditError> {
