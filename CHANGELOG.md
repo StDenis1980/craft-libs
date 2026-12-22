@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-notation
+
+- New crate: a score model for music notation and a bounded importer for uncompressed `score-partwise` MusicXML.
+  What it does not keep is listed in `Import::skipped`. Exploratory; the model may change.
+
 ### craft-ui-panels: one unsaved-changes dialog
 
 - `UnsavedChangesDialog` asks the same everywhere: Save, Don't Save and Cancel (never Yes or No) under "Unsaved

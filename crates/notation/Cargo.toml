@@ -1,0 +1,18 @@
+[package]
+name = "craft-notation"
+description = "A score model for music notation and a bounded MusicXML importer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-xml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+craft-score.workspace = true

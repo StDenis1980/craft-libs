@@ -1,0 +1,384 @@
+//! MusicXML (`score-partwise`, uncompressed) into the model.
+//!
+//! Page layout and playback data (`print`, `stem`, `defaults`, `sound`, instruments, credits) are
+//! not part of the model and are dropped silently. Any other element the importer does not keep is
+//! counted in [`Import::skipped`].
+
+use std::collections::{BTreeMap, HashMap};
+
+use craft_xml::{El, Options};
+
+use crate::{Barline, Change, ChangeKind, Direction, DirectionKind, Event, Lyric, Measure, Note, NoteValue, Part, Pitch, Score, Span, Step, Time};
+
+/// Most distinct names [`Import::skipped`] lists; the rest are counted together.
+const MAX_SKIPPED_NAMES: usize = 64;
+/// Longest note or measure, in whole notes: far past any real bar, and keeps later sums small.
+const MAX_MEASURE_WHOLES: u64 = 4096;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Xml(#[from] craft_xml::Error),
+    #[error("compressed MusicXML (.mxl) is not supported yet")]
+    Compressed,
+    #[error("not a partwise MusicXML score: the root element is `{0}`")]
+    NotPartwise(String),
+    #[error("part {part}, measure {measure}: {what}")]
+    Invalid { part: String, measure: String, what: &'static str },
+}
+
+/// An element the importer met and did not keep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub element: String,
+    pub count: usize,
+}
+
+#[derive(Debug)]
+pub struct Import {
+    pub score: Score,
+    /// What the file holds that the score does not. Empty when everything was kept.
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Default)]
+struct Log(BTreeMap<String, usize>);
+
+impl Log {
+    fn skip(&mut self, name: &str) {
+        let key = if self.0.len() < MAX_SKIPPED_NAMES || self.0.contains_key(name) { name } else { "other elements" };
+        *self.0.entry(key.to_string()).or_insert(0) += 1;
+    }
+}
+
+/// Where the reader is within one part.
+struct Cursor {
+    /// Divisions per quarter note.
+    divisions: u64,
+    position: Time,
+}
+
+type Read<T> = Result<T, &'static str>;
+
+fn text(el: &El, name: &str) -> Option<String> {
+    el.child_text(name).map(|t| t.trim().to_string())
+}
+
+fn number<T: std::str::FromStr>(el: &El, name: &str) -> Option<T> {
+    el.child_text(name).and_then(|t| t.trim().parse().ok())
+}
+
+/// `<duration>` in divisions as musical time.
+fn duration(el: &El, cursor: &Cursor) -> Read<Time> {
+    let raw: u64 = number(el, "duration").ok_or("a duration is missing or is not a whole number")?;
+    let den = cursor.divisions.checked_mul(4).ok_or("divisions are too large")?;
+    within_bar(Time::new(raw, den).ok_or("divisions are zero")?)
+}
+
+fn within_bar(time: Time) -> Read<Time> {
+    (time.num() / time.den() < MAX_MEASURE_WHOLES).then_some(time).ok_or("the measure is too long")
+}
+
+fn advance(position: Time, by: Time) -> Read<Time> {
+    within_bar(position.checked_add(by).ok_or("the measure is too long")?)
+}
+
+fn note_value(name: &str) -> Option<NoteValue> {
+    Some(match name {
+        "maxima" => NoteValue::Maxima,
+        "long" => NoteValue::Long,
+        "breve" => NoteValue::Breve,
+        "whole" => NoteValue::Whole,
+        "half" => NoteValue::Half,
+        "quarter" => NoteValue::Quarter,
+        "eighth" => NoteValue::Eighth,
+        "16th" => NoteValue::N16,
+        "32nd" => NoteValue::N32,
+        "64th" => NoteValue::N64,
+        "128th" => NoteValue::N128,
+        "256th" => NoteValue::N256,
+        "512th" => NoteValue::N512,
+        "1024th" => NoteValue::N1024,
+        _ => return None,
+    })
+}
+
+fn pitch(el: &El) -> Read<Pitch> {
+    let step = match text(el, "step").as_deref() {
+        Some("C") => Step::C,
+        Some("D") => Step::D,
+        Some("E") => Step::E,
+        Some("F") => Step::F,
+        Some("G") => Step::G,
+        Some("A") => Step::A,
+        Some("B") => Step::B,
+        _ => return Err("a pitch has no step from A to G"),
+    };
+    let octave = number(el, "octave").ok_or("a pitch has no octave")?;
+    let alter = number::<f32>(el, "alter").filter(|a| a.is_finite()).unwrap_or(0.0);
+    Ok(Pitch { step, alter, octave })
+}
+
+fn span(el: &El, kind: String) -> Span {
+    Span { number: el.attr("number").and_then(|n| n.parse().ok()).unwrap_or(1), kind }
+}
+
+/// Slurs, ties, articulations and fermatas of one `<note>`.
+fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
+    for mark in el.elements() {
+        match mark.name.as_str() {
+            "slur" => event.slurs.push(span(mark, mark.attr("type").unwrap_or_default().to_string())),
+            "tied" => match mark.attr("type") {
+                Some("start") => note.tie_start = true,
+                Some("stop") => note.tie_stop = true,
+                _ => {}
+            },
+            "articulations" => event.articulations.extend(mark.elements().map(|a| a.name.clone())),
+            "fermata" => event.articulations.push("fermata".to_string()),
+            // The bracket is engraving; the ratio comes from `time-modification`.
+            "tuplet" => {}
+            other => log.skip(other),
+        }
+    }
+}
+
+fn lyric(el: &El) -> Lyric {
+    Lyric {
+        verse: el.attr("number").unwrap_or("1").to_string(),
+        text: el.children("text").map(|t| t.text().into_owned()).collect::<Vec<_>>().join(" "),
+        syllabic: text(el, "syllabic").unwrap_or_else(|| "single".to_string()),
+    }
+}
+
+/// One `<note>`: the event it starts (or, in a chord, adds to) and its notehead.
+fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Note>)> {
+    let grace = el.child("grace").is_some();
+    let mut event = Event {
+        onset: cursor.position,
+        duration: if grace { Time::ZERO } else { duration(el, cursor)? },
+        voice: text(el, "voice").unwrap_or_else(|| "1".to_string()),
+        staff: number(el, "staff").unwrap_or(1),
+        notes: Vec::new(),
+        value: None,
+        dots: 0,
+        tuplet: None,
+        grace,
+        cue: el.child("cue").is_some(),
+        slurs: Vec::new(),
+        beams: Vec::new(),
+        articulations: Vec::new(),
+        lyrics: Vec::new(),
+    };
+    let mut note = Note::default();
+    let mut rest = false;
+    for child in el.elements() {
+        match child.name.as_str() {
+            "pitch" => note.pitch = Some(pitch(child)?),
+            "rest" => rest = true,
+            "accidental" => note.accidental = Some(child.text().trim().to_string()),
+            "tie" => match child.attr("type") {
+                Some("start") => note.tie_start = true,
+                Some("stop") => note.tie_stop = true,
+                _ => {}
+            },
+            "type" => event.value = note_value(child.text().trim()),
+            "dot" => event.dots = event.dots.saturating_add(1),
+            "time-modification" => {
+                event.tuplet = number(child, "actual-notes").zip(number(child, "normal-notes"));
+            }
+            "beam" => event.beams.push(span(child, child.text().trim().to_string())),
+            "notations" => notations(child, &mut event, &mut note, log),
+            "lyric" => event.lyrics.push(lyric(child)),
+            "duration" | "voice" | "staff" | "grace" | "cue" | "chord" | "unpitched" | "stem" | "instrument" => {}
+            other => log.skip(other),
+        }
+    }
+    Ok((event, (!rest).then_some(note)))
+}
+
+fn add_note(el: &El, cursor: &mut Cursor, measure: &mut Measure, log: &mut Log) -> Read<()> {
+    let (mut event, note) = read_note(el, cursor, log)?;
+    if el.child("chord").is_some() {
+        let previous = measure.events.last_mut().filter(|e| !e.notes.is_empty()).ok_or("a chord note follows no note")?;
+        previous.notes.extend(note);
+        previous.slurs.append(&mut event.slurs);
+        previous.articulations.append(&mut event.articulations);
+        previous.lyrics.append(&mut event.lyrics);
+        return Ok(());
+    }
+    cursor.position = advance(cursor.position, event.duration)?;
+    event.notes.extend(note);
+    measure.events.push(event);
+    Ok(())
+}
+
+fn key(el: &El) -> Option<ChangeKind> {
+    Some(ChangeKind::Key { fifths: number(el, "fifths")?, mode: text(el, "mode") })
+}
+
+fn meter(el: &El) -> Option<ChangeKind> {
+    let beats = text(el, "beats")?.split('+').map(|b| b.trim().parse().ok()).collect::<Option<Vec<u32>>>()?;
+    let beat_type = number(el, "beat-type").filter(|t| *t > 0)?;
+    // A second pair of beats (2/4 + 3/8) has no place in the model.
+    (el.children("beats").count() == 1).then_some(ChangeKind::Meter { beats, beat_type })
+}
+
+fn clef(el: &El) -> Option<ChangeKind> {
+    Some(ChangeKind::Clef { sign: text(el, "sign")?, line: number(el, "line"), octave: number(el, "clef-octave-change").unwrap_or(0) })
+}
+
+fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measure, log: &mut Log) -> Read<()> {
+    for child in el.elements() {
+        let (kind, staff_attr) = match child.name.as_str() {
+            "divisions" => {
+                cursor.divisions = child.text().trim().parse().ok().filter(|d| *d > 0).ok_or("divisions must be a positive whole number")?;
+                continue;
+            }
+            "staves" => {
+                part.staves = child.text().trim().parse().ok().filter(|s| *s > 0).ok_or("staves must be from 1 to 255")?;
+                continue;
+            }
+            "key" => (key(child), child.attr("number")),
+            "time" => (meter(child), child.attr("number")),
+            "clef" => (clef(child), child.attr("number").or(Some("1"))),
+            other => {
+                log.skip(other);
+                continue;
+            }
+        };
+        match kind {
+            Some(kind) => measure.changes.push(Change { onset: cursor.position, staff: staff_attr.and_then(|n| n.parse().ok()), kind }),
+            None => log.skip(&child.name),
+        }
+    }
+    Ok(())
+}
+
+fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
+    let mut kinds = Vec::new();
+    for mark in el.children("direction-type").flat_map(El::elements) {
+        match mark.name.as_str() {
+            "dynamics" => kinds.extend(mark.elements().map(|d| {
+                let name = if d.name == "other-dynamics" { d.text().trim().to_string() } else { d.name.clone() };
+                DirectionKind::Dynamic(name)
+            })),
+            "words" | "rehearsal" => kinds.push(DirectionKind::Text(mark.text().into_owned())),
+            "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
+            "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
+                (Some(beat), Some(per_minute)) => {
+                    let dots = u8::try_from(mark.children("beat-unit-dot").count()).unwrap_or(u8::MAX);
+                    kinds.push(DirectionKind::Tempo { beat, dots, per_minute });
+                }
+                _ => log.skip("metronome"),
+            },
+            other => log.skip(other),
+        }
+    }
+    kinds
+}
+
+fn direction(el: &El, cursor: &Cursor, measure: &mut Measure, log: &mut Log) {
+    if el.child("offset").is_some() {
+        log.skip("offset");
+    }
+    let staff = number(el, "staff");
+    for kind in direction_kinds(el, log) {
+        measure.directions.push(Direction { onset: cursor.position, staff, kind });
+    }
+}
+
+fn barline(el: &El, log: &mut Log) -> Barline {
+    let mut bar = Barline { location: el.attr("location").unwrap_or("right").to_string(), ..Barline::default() };
+    for child in el.elements() {
+        match child.name.as_str() {
+            "bar-style" => bar.style = Some(child.text().trim().to_string()),
+            "repeat" => bar.repeat = child.attr("direction").map(str::to_string),
+            "ending" => {
+                bar.ending = Some((child.attr("number").unwrap_or_default().to_string(), child.attr("type").unwrap_or_default().to_string()));
+            }
+            other => log.skip(other),
+        }
+    }
+    bar
+}
+
+fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measure, log: &mut Log) -> Read<()> {
+    cursor.position = Time::ZERO;
+    for child in el.elements() {
+        match child.name.as_str() {
+            "note" => add_note(child, cursor, measure, log)?,
+            "attributes" => attributes(child, cursor, part, measure, log)?,
+            "direction" => direction(child, cursor, measure, log),
+            "barline" => measure.barlines.push(barline(child, log)),
+            "backup" => {
+                let back = duration(child, cursor)?;
+                cursor.position = cursor.position.checked_sub(back).ok_or("`backup` goes before the start of the measure")?;
+            }
+            "forward" => {
+                let ahead = duration(child, cursor)?;
+                cursor.position = advance(cursor.position, ahead)?;
+            }
+            "print" | "sound" => {}
+            other => log.skip(other),
+        }
+    }
+    Ok(())
+}
+
+fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
+    let id = el.attr("id").unwrap_or_default().to_string();
+    let mut part = Part { id, name, staves: 1, measures: Vec::new() };
+    let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
+    for child in el.children("measure") {
+        let mut measure = Measure {
+            number: child.attr("number").unwrap_or_default().to_string(),
+            implicit: child.attr("implicit") == Some("yes"),
+            ..Measure::default()
+        };
+        read_measure(child, &mut cursor, &mut part, &mut measure, log).map_err(|what| Error::Invalid {
+            part: part.id.clone(),
+            measure: measure.number.clone(),
+            what,
+        })?;
+        part.measures.push(measure);
+    }
+    Ok(part)
+}
+
+fn composer(root: &El) -> String {
+    root.child("identification")
+        .into_iter()
+        .flat_map(|i| i.children("creator"))
+        .find(|c| c.attr("type") == Some("composer"))
+        .map(|c| c.text().trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Reads an uncompressed `score-partwise` MusicXML document.
+///
+/// A file whose tags do not close (a cut-off download) is refused rather than read in part.
+pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Err(Error::Compressed);
+    }
+    let options = Options { strict_end_tags: true, ..Options::default() };
+    let root = options.parse(bytes)?;
+    if root.name != "score-partwise" {
+        return Err(Error::NotPartwise(root.name.clone()));
+    }
+    let names: HashMap<&str, String> = root
+        .child("part-list")
+        .into_iter()
+        .flat_map(|l| l.children("score-part"))
+        .filter_map(|p| Some((p.attr("id")?, text(p, "part-name").unwrap_or_default())))
+        .collect();
+    let title = root.child("work").and_then(|w| text(w, "work-title")).or_else(|| text(&root, "movement-title")).unwrap_or_default();
+    let mut log = Log::default();
+    let mut parts = Vec::new();
+    for el in root.children("part") {
+        let name = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
+        parts.push(read_part(el, name, &mut log)?);
+    }
+    let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
+    Ok(Import { score: Score { title, composer: composer(&root), parts }, skipped })
+}

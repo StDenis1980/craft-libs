@@ -1,0 +1,78 @@
+use craft_notation::{ChangeKind, Error, Time, import_musicxml};
+
+const DUET: &str = include_str!("data/duet.musicxml");
+
+fn time(num: u64, den: u64) -> Option<Time> {
+    Time::new(num, den)
+}
+
+#[test]
+fn voices_chords_tuplets_and_skipped_elements() {
+    let import = import_musicxml(DUET.as_bytes()).unwrap();
+    let part = &import.score.parts[0];
+    assert_eq!((import.score.title.as_str(), part.name.as_str(), part.staves), ("Test duet", "Piano", 2));
+    let measure = &part.measures[0];
+    assert!(measure.changes.iter().any(|c| c.kind == ChangeKind::Meter { beats: vec![3], beat_type: 4 }));
+
+    let events = &measure.events;
+    assert_eq!(events.len(), 5, "the chord note joins its event");
+    // Three triplet eighths fill one quarter exactly.
+    assert_eq!(Some(events[3].onset), time(1, 4));
+    assert_eq!(events[3].notes.len(), 2);
+    assert!(events[3].notes[0].tie_start);
+    // `backup` returns the second voice to the barline.
+    assert_eq!((events[4].onset, events[4].staff, Some(events[4].duration)), (Time::ZERO, 2, time(3, 4)));
+
+    let skipped: Vec<&str> = import.skipped.iter().map(|s| s.element.as_str()).collect();
+    assert_eq!(skipped, ["harmony"]);
+}
+
+#[test]
+fn reads_what_craft_score_writes() {
+    let part = craft_score::Part {
+        name: "Flute".into(),
+        bass: false,
+        measures: vec![craft_score::Measure {
+            numerator: 2,
+            denominator: 4,
+            items: vec![craft_score::Item { pitches: vec![61, 64], units: 8, tie_start: vec![], tie_stop: vec![] }],
+        }],
+    };
+    let setup =
+        craft_score::ScoreSetup { software: "test".into(), title: "Round".into(), composer: "Us".into(), bars_per_system: 4, show_track_names: true };
+    let xml = craft_score::musicxml(&[part], &setup).unwrap();
+    let import = import_musicxml(xml.as_bytes()).unwrap();
+    assert_eq!((import.score.title.as_str(), import.score.composer.as_str()), ("Round", "Us"));
+    let events = &import.score.parts[0].measures[0].events;
+    assert_eq!((events.len(), events[0].notes.len(), Some(events[0].duration)), (1, 2, time(1, 2)));
+}
+
+#[test]
+fn refuses_what_it_cannot_read_whole() {
+    assert!(matches!(import_musicxml(b"PK\x03\x04rest"), Err(Error::Compressed)));
+    assert!(matches!(import_musicxml(b"<score-timewise/>"), Err(Error::NotPartwise(_))));
+    let cut = &DUET.as_bytes()[..DUET.find("<backup>").unwrap()];
+    assert!(matches!(import_musicxml(cut), Err(Error::Xml(_))), "a cut-off file is not a shorter score");
+}
+
+/// Damaged and hostile input returns; it never panics.
+#[test]
+fn hostile_input_sweep() {
+    let bytes = DUET.as_bytes();
+    for at in (0..bytes.len()).step_by(7) {
+        let _ = import_musicxml(&bytes[..at]);
+        let mut damaged = bytes.to_vec();
+        damaged[at] = b'<';
+        let _ = import_musicxml(&damaged);
+    }
+    let huge = u64::MAX.to_string();
+    for (from, to) in [
+        ("<divisions>6</divisions>", "<divisions>0</divisions>".to_string()),
+        ("<divisions>6</divisions>", format!("<divisions>{huge}</divisions>")),
+        ("<duration>12</duration>", format!("<duration>{huge}</duration>")),
+        ("<duration>18</duration></backup>", "<duration>999999</duration></backup>".to_string()),
+        ("<duration>2</duration>", "<duration>-2</duration>".to_string()),
+    ] {
+        assert!(import_musicxml(DUET.replacen(from, &to, 1).as_bytes()).is_err(), "{to}");
+    }
+}
