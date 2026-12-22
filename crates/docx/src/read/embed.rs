@@ -159,6 +159,8 @@ impl Reader<'_> {
         for (owner, rels) in [("P", package), ("D", document)] {
             for rel in rels.list.iter().filter(|r| !r.external).take(MAX_EMBEDDED_RELS) {
                 let tail = rel.kind.rsplit('/').next().unwrap_or("");
+                // Strict names the document properties parts in camel case.
+                let tail = if matches!(tail, "extendedProperties" | "customProperties") { "extended-properties" } else { tail };
                 if HANDLED_RELS.contains(&tail)
                     || (owner == "D" && referenced.contains(rel.id.as_bytes()))
                     || (owner == "D" && tail == "glossaryDocument" && std::mem::replace(&mut glossary, true))

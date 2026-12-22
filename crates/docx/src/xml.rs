@@ -85,6 +85,41 @@ const STRICT: &[(&str, &str)] = &[
     ("m", "http://purl.oclc.org/ooxml/officeDocument/math"),
 ];
 
+/// Strict namespace URIs and the Transitional ones this writer's own parts use.
+const STRICT_TO_TRANSITIONAL: &[(&str, &str)] = &[
+    ("http://purl.oclc.org/ooxml/wordprocessingml/main", "http://schemas.openxmlformats.org/wordprocessingml/2006/main"),
+    ("http://purl.oclc.org/ooxml/officeDocument/relationships", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
+    ("http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing", "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"),
+    ("http://purl.oclc.org/ooxml/drawingml/main", "http://schemas.openxmlformats.org/drawingml/2006/main"),
+    ("http://purl.oclc.org/ooxml/drawingml/picture", "http://schemas.openxmlformats.org/drawingml/2006/picture"),
+    ("http://purl.oclc.org/ooxml/officeDocument/math", "http://schemas.openxmlformats.org/officeDocument/2006/math"),
+];
+
+/// A part kept from a Strict file, in the Transitional namespaces: the main document is always
+/// written Transitional, and a package mixing the two is read by Word (and by this reader's
+/// validator) with the kept part's elements in no known namespace. Unchanged bytes (`None`) when
+/// the part isn't Strict markup.
+pub(crate) fn strict_to_transitional(bytes: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.contains("purl.oclc.org/ooxml/") {
+        return None;
+    }
+    let mut out = text.to_string();
+    for (strict, transitional) in STRICT_TO_TRANSITIONAL {
+        out = out.replace(&format!("\"{strict}\""), &format!("\"{transitional}\"")).replace(&format!("'{strict}'"), &format!("'{transitional}'"));
+    }
+    Some(out.into_bytes())
+}
+
+/// A Strict relationship type (`http://purl.oclc.org/ooxml/officeDocument/relationships/x`) as
+/// the Transitional one.
+pub(crate) fn transitional_rel_type(kind: &str) -> String {
+    match kind.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/") {
+        Some(tail) => format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{tail}"),
+        None => kind.to_string(),
+    }
+}
+
 fn prefix_for(uri: &[u8], extra: &[(&'static str, &str)]) -> &'static str {
     if let Some((p, _)) = extra.iter().find(|(_, u)| u.as_bytes() == uri) {
         return p;
