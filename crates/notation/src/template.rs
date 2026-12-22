@@ -20,10 +20,12 @@ pub struct Instrument {
     transpose: (i8, i8, i8),
     /// Added to the key signature to give the one the player reads.
     key_shift: i8,
+    /// The General MIDI program (from 1) another program plays it with.
+    program: u8,
 }
 
-const fn instrument(id: &'static str, name: &'static str, clefs: &'static [(&'static str, u8, i8)]) -> Instrument {
-    Instrument { id, name, clefs, transpose: (0, 0, 0), key_shift: 0 }
+const fn instrument(id: &'static str, name: &'static str, program: u8, clefs: &'static [(&'static str, u8, i8)]) -> Instrument {
+    Instrument { id, name, clefs, transpose: (0, 0, 0), key_shift: 0, program }
 }
 
 const fn transposing(mut base: Instrument, transpose: (i8, i8, i8), key_shift: i8) -> Instrument {
@@ -36,22 +38,22 @@ const TREBLE: &[(&str, u8, i8)] = &[("G", 2, 0)];
 const BASS: &[(&str, u8, i8)] = &[("F", 4, 0)];
 
 pub const INSTRUMENTS: [Instrument; 16] = [
-    instrument("piano", "Piano", &[("G", 2, 0), ("F", 4, 0)]),
-    instrument("voice", "Voice", TREBLE),
-    instrument("flute", "Flute", TREBLE),
-    instrument("oboe", "Oboe", TREBLE),
-    transposing(instrument("clarinet", "Clarinet (B♭)", TREBLE), (-1, -2, 0), 2),
-    transposing(instrument("alto-sax", "Alto Saxophone", TREBLE), (-5, -9, 0), 3),
-    transposing(instrument("tenor-sax", "Tenor Saxophone", TREBLE), (-1, -2, -1), 2),
-    transposing(instrument("trumpet", "Trumpet (B♭)", TREBLE), (-1, -2, 0), 2),
-    transposing(instrument("horn", "Horn (F)", TREBLE), (-4, -7, 0), 1),
-    instrument("trombone", "Trombone", BASS),
-    instrument("violin", "Violin", TREBLE),
-    instrument("viola", "Viola", &[("C", 3, 0)]),
-    instrument("cello", "Cello", BASS),
-    transposing(instrument("double-bass", "Double Bass", BASS), (0, 0, -1), 0),
-    instrument("guitar", "Guitar", &[("G", 2, -1)]),
-    transposing(instrument("bass-guitar", "Bass Guitar", BASS), (0, 0, -1), 0),
+    instrument("piano", "Piano", 1, &[("G", 2, 0), ("F", 4, 0)]),
+    instrument("voice", "Voice", 53, TREBLE),
+    instrument("flute", "Flute", 74, TREBLE),
+    instrument("oboe", "Oboe", 69, TREBLE),
+    transposing(instrument("clarinet", "Clarinet (B♭)", 72, TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("alto-sax", "Alto Saxophone", 66, TREBLE), (-5, -9, 0), 3),
+    transposing(instrument("tenor-sax", "Tenor Saxophone", 67, TREBLE), (-1, -2, -1), 2),
+    transposing(instrument("trumpet", "Trumpet (B♭)", 57, TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("horn", "Horn (F)", 61, TREBLE), (-4, -7, 0), 1),
+    instrument("trombone", "Trombone", 58, BASS),
+    instrument("violin", "Violin", 41, TREBLE),
+    instrument("viola", "Viola", 42, &[("C", 3, 0)]),
+    instrument("cello", "Cello", 43, BASS),
+    transposing(instrument("double-bass", "Double Bass", 44, BASS), (0, 0, -1), 0),
+    instrument("guitar", "Guitar", 25, &[("G", 2, -1)]),
+    transposing(instrument("bass-guitar", "Bass Guitar", 34, BASS), (0, 0, -1), 0),
 ];
 
 impl Instrument {
@@ -124,8 +126,8 @@ pub fn new_score(score: &NewScore) -> Option<String> {
         let _ = writeln!(xml, "  <identification><creator type=\"composer\">{}</creator></identification>", esc(score.composer));
     }
     xml.push_str("  <part-list>\n");
-    for (i, (_, name)) in score.parts.iter().enumerate() {
-        let _ = writeln!(xml, "    <score-part id=\"P{}\"><part-name>{}</part-name></score-part>", i + 1, esc(name));
+    for (i, (instrument, name)) in score.parts.iter().enumerate() {
+        let _ = writeln!(xml, "    {}", score_part(&format!("P{}", i + 1), name, instrument));
     }
     xml.push_str("  </part-list>\n");
     for (i, (instrument, _)) in score.parts.iter().enumerate() {
@@ -155,6 +157,15 @@ pub fn new_score(score: &NewScore) -> Option<String> {
     }
     xml.push_str("</score-partwise>\n");
     Some(xml)
+}
+
+/// The entry of a part in the part list, with what it is played on.
+pub(crate) fn score_part(id: &str, name: &str, instrument: &Instrument) -> String {
+    let name = craft_xml::esc(name);
+    let program = instrument.program;
+    format!(
+        "<score-part id=\"{id}\"><part-name>{name}</part-name><score-instrument id=\"{id}-I1\"><instrument-name>{name}</instrument-name></score-instrument><midi-instrument id=\"{id}-I1\"><midi-program>{program}</midi-program></midi-instrument></score-part>"
+    )
 }
 
 /// A line holding a rest that fills its measure.

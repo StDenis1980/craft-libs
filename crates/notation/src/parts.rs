@@ -6,7 +6,7 @@ use craft_xml::{Event, Options};
 
 use crate::measures::measure_ranges;
 use crate::model::Score;
-use crate::template::{Instrument, MAX_PARTS, measure_rest, staves_xml};
+use crate::template::{Instrument, MAX_PARTS, measure_rest, score_part, staves_xml};
 
 /// Divisions of a quarter note in the added part.
 const DIVISIONS: u64 = 256;
@@ -141,7 +141,7 @@ pub(crate) fn add(text: &str, score: &Score, instrument: &Instrument, name: &str
     let end = out.rfind("</score-partwise>")?;
     out.insert_str(end, &format!("  {part}"));
     let list = out.find("</part-list>")?;
-    out.insert_str(list, &format!("  <score-part id=\"{id}\"><part-name>{}</part-name></score-part>\n  ", craft_xml::esc(name)));
+    out.insert_str(list, &format!("  {}\n  ", score_part(&id, name, instrument)));
     Some(out)
 }
 
