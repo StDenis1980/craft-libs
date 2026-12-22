@@ -83,6 +83,44 @@ pub struct Calc {
     pub max_change: Option<f64>,
 }
 
+/// What a sheet's page setup records say ([MS-XLS] 2.4.257 and the records around it). A field a
+/// sheet does not state stays `None`/default, so the reader keeps the application's own defaults.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageSetup {
+    /// Paper size id (1 Letter, 9 A4…), the same ids as `.xlsx`; `None` when the sheet states none.
+    pub paper: Option<u16>,
+    /// Print scale in percent, `None` for automatic.
+    pub scale: Option<u16>,
+    /// Pages wide and tall to fit to (0 is automatic), used only with `fit_to_page`.
+    pub fit: (u16, u16),
+    pub fit_to_page: bool,
+    pub landscape: bool,
+    /// Pages go over, then down (the default is down, then over).
+    pub over_then_down: bool,
+    pub black_and_white: bool,
+    pub draft: bool,
+    /// The number of the first printed page, when the sheet sets one.
+    pub first_page_number: Option<i16>,
+    /// Inches.
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+    pub top: Option<f64>,
+    pub bottom: Option<f64>,
+    pub header_margin: Option<f64>,
+    pub footer_margin: Option<f64>,
+    /// Header and footer text with `&L &C &R` sections and `&P` style codes, as `.xlsx` writes them.
+    pub header: String,
+    pub footer: String,
+    pub center_h: bool,
+    pub center_v: bool,
+    pub gridlines: bool,
+    pub headings: bool,
+    /// Zero-based first row of each page that a manual break starts, ascending.
+    pub row_breaks: Vec<u32>,
+    /// Zero-based first column of each page that a manual break starts, ascending.
+    pub col_breaks: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
     pub name: String,
@@ -100,6 +138,8 @@ pub struct Sheet {
     /// `None` when the sheet has no usable Window2 record.
     pub view: Option<View>,
     pub calc: Calc,
+    /// Page setup: paper, orientation, scale, margins, header and footer, centring, breaks.
+    pub page: PageSetup,
     /// The sheet's `Print_Area` name as formula text (`Sheet1!$A$1:$C$9`).
     pub print_area: Option<String>,
     /// The sheet's `Print_Titles` name as formula text (`Sheet1!$1:$2`).
