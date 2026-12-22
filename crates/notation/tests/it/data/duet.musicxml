@@ -13,6 +13,7 @@
         <staves>2</staves>
         <clef number="1"><sign>G</sign><line>2</line></clef>
         <clef number="2"><sign>F</sign><line>4</line></clef>
+        <transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>
       </attributes>
       <direction><direction-type><dynamics><mf/></dynamics></direction-type><staff>1</staff></direction>
       <note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type>
@@ -26,7 +27,10 @@
       <note><chord/><pitch><step>D</step><octave>5</octave></pitch><duration>12</duration><voice>1</voice><type>half</type><staff>1</staff></note>
       <backup><duration>18</duration></backup>
       <note><pitch><step>F</step><octave>2</octave></pitch><duration>18</duration><voice>5</voice><type>half</type><dot/><staff>2</staff></note>
-      <harmony><root><root-step>F</root-step></root><kind>major</kind></harmony>
+      <harmony><root><root-step>C</root-step></root><kind>dominant</kind><bass><bass-step>E</bass-step></bass>
+        <degree><degree-value>9</degree-value><degree-alter>-1</degree-alter><degree-type>add</degree-type></degree></harmony>
+      <direction><direction-type><pedal type="start"/></direction-type><offset>-6</offset><staff>2</staff></direction>
+      <figured-bass><figure><figure-number>6</figure-number></figure></figured-bass>
       <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>
     </measure>
   </part>

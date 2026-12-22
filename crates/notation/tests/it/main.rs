@@ -1,4 +1,4 @@
-use craft_notation::{ChangeKind, Error, Time, import_musicxml};
+use craft_notation::{ChangeKind, DirectionKind, Error, Time, import_musicxml};
 
 const DUET: &str = include_str!("data/duet.musicxml");
 
@@ -24,7 +24,19 @@ fn voices_chords_tuplets_and_skipped_elements() {
     assert_eq!((events[4].onset, events[4].staff, Some(events[4].duration)), (Time::ZERO, 2, time(3, 4)));
 
     let skipped: Vec<&str> = import.skipped.iter().map(|s| s.element.as_str()).collect();
-    assert_eq!(skipped, ["harmony"]);
+    assert_eq!(skipped, ["figured-bass"]);
+}
+
+#[test]
+fn chord_symbols_transposition_pedal_and_offset() {
+    let import = import_musicxml(DUET.as_bytes()).unwrap();
+    let measure = &import.score.parts[0].measures[0];
+    let chord = &measure.harmonies[0];
+    assert_eq!((chord.kind.as_str(), chord.bass.is_some(), chord.degrees.len()), ("dominant", true, 1));
+    assert!(measure.changes.iter().any(|c| matches!(c.kind, ChangeKind::Transpose { chromatic: -2, .. })));
+    let pedal = measure.directions.iter().find(|d| matches!(d.kind, DirectionKind::Pedal(_))).unwrap();
+    // Written at the end of the bar, moved back one quarter by `offset`.
+    assert_eq!(Some(pedal.onset), time(1, 2));
 }
 
 #[test]

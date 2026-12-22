@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use craft_xml::{El, Options};
 
-use crate::{Barline, Change, ChangeKind, Direction, DirectionKind, Event, Lyric, Measure, Note, NoteValue, Part, Pitch, Score, Span, Step, Time};
+use crate::{
+    Barline, Change, ChangeKind, Degree, Direction, DirectionKind, Event, Harmony, Lyric, Measure, Note, NoteValue, Part, Pitch, PitchClass, Score,
+    Span, Step, Time,
+};
 
 /// Most distinct names [`Import::skipped`] lists; the rest are counted together.
 const MAX_SKIPPED_NAMES: usize = 64;
@@ -103,8 +106,8 @@ fn note_value(name: &str) -> Option<NoteValue> {
     })
 }
 
-fn pitch(el: &El) -> Read<Pitch> {
-    let step = match text(el, "step").as_deref() {
+fn step(el: &El, name: &str) -> Read<Step> {
+    Ok(match text(el, name).as_deref() {
         Some("C") => Step::C,
         Some("D") => Step::D,
         Some("E") => Step::E,
@@ -113,10 +116,16 @@ fn pitch(el: &El) -> Read<Pitch> {
         Some("A") => Step::A,
         Some("B") => Step::B,
         _ => return Err("a pitch has no step from A to G"),
-    };
+    })
+}
+
+fn alteration(el: &El, name: &str) -> f32 {
+    number::<f32>(el, name).filter(|a| a.is_finite()).unwrap_or(0.0)
+}
+
+fn pitch(el: &El) -> Read<Pitch> {
     let octave = number(el, "octave").ok_or("a pitch has no octave")?;
-    let alter = number::<f32>(el, "alter").filter(|a| a.is_finite()).unwrap_or(0.0);
-    Ok(Pitch { step, alter, octave })
+    Ok(Pitch { step: step(el, "step")?, alter: alteration(el, "alter"), octave })
 }
 
 fn span(el: &El, kind: String) -> Span {
@@ -227,6 +236,16 @@ fn clef(el: &El) -> Option<ChangeKind> {
     Some(ChangeKind::Clef { sign: text(el, "sign")?, line: number(el, "line"), octave: number(el, "clef-octave-change").unwrap_or(0) })
 }
 
+fn transpose(el: &El) -> Option<ChangeKind> {
+    // Doubling an octave below has no place in the model.
+    el.child("double").is_none().then_some(())?;
+    Some(ChangeKind::Transpose {
+        diatonic: number(el, "diatonic").unwrap_or(0),
+        chromatic: number(el, "chromatic")?,
+        octave: number(el, "octave-change").unwrap_or(0),
+    })
+}
+
 fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measure, log: &mut Log) -> Read<()> {
     for child in el.elements() {
         let (kind, staff_attr) = match child.name.as_str() {
@@ -241,6 +260,9 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
             "key" => (key(child), child.attr("number")),
             "time" => (meter(child), child.attr("number")),
             "clef" => (clef(child), child.attr("number").or(Some("1"))),
+            "transpose" => (transpose(child), child.attr("number")),
+            // Staff size is page layout; anything else (tablature tuning, line count) is content.
+            "staff-details" if child.elements().all(|e| e.name == "staff-size") => continue,
             other => {
                 log.skip(other);
                 continue;
@@ -263,6 +285,7 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
                 DirectionKind::Dynamic(name)
             })),
             "words" | "rehearsal" => kinds.push(DirectionKind::Text(mark.text().into_owned())),
+            "pedal" => kinds.push(DirectionKind::Pedal(mark.attr("type").unwrap_or_default().to_string())),
             "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
             "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
                 (Some(beat), Some(per_minute)) => {
@@ -277,14 +300,55 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
     kinds
 }
 
-fn direction(el: &El, cursor: &Cursor, measure: &mut Measure, log: &mut Log) {
-    if el.child("offset").is_some() {
-        log.skip("offset");
-    }
+/// The cursor moved by the element's `<offset>` (divisions, possibly negative), if it has one.
+fn offset_onset(el: &El, cursor: &Cursor) -> Read<Time> {
+    let Some(raw) = text(el, "offset") else { return Ok(cursor.position) };
+    let raw: i64 = raw.parse().map_err(|_| "an offset is not a whole number")?;
+    let den = cursor.divisions.checked_mul(4).ok_or("divisions are too large")?;
+    let by = within_bar(Time::new(raw.unsigned_abs(), den).ok_or("divisions are zero")?)?;
+    if raw < 0 { cursor.position.checked_sub(by).ok_or("an offset goes before the start of the measure") } else { advance(cursor.position, by) }
+}
+
+fn direction(el: &El, cursor: &Cursor, measure: &mut Measure, log: &mut Log) -> Read<()> {
+    let onset = offset_onset(el, cursor)?;
     let staff = number(el, "staff");
     for kind in direction_kinds(el, log) {
-        measure.directions.push(Direction { onset: cursor.position, staff, kind });
+        measure.directions.push(Direction { onset, staff, kind });
     }
+    Ok(())
+}
+
+fn harmony(el: &El, cursor: &Cursor, measure: &mut Measure, log: &mut Log) -> Read<()> {
+    // Roman numerals, figured functions and stacked chords have no place in the model.
+    let Some(root) = el.child("root").filter(|_| el.children("root").count() == 1) else {
+        log.skip("harmony");
+        return Ok(());
+    };
+    let bass = match el.child("bass") {
+        Some(b) => Some(PitchClass { step: step(b, "bass-step")?, alter: alteration(b, "bass-alter") }),
+        None => None,
+    };
+    let mut degrees = Vec::new();
+    for d in el.children("degree") {
+        degrees.push(Degree {
+            value: number(d, "degree-value").ok_or("a chord degree has no number")?,
+            alter: alteration(d, "degree-alter"),
+            kind: text(d, "degree-type").unwrap_or_else(|| "add".to_string()),
+        });
+    }
+    if el.child("frame").is_some() {
+        log.skip("frame");
+    }
+    measure.harmonies.push(Harmony {
+        onset: offset_onset(el, cursor)?,
+        staff: number(el, "staff"),
+        root: PitchClass { step: step(root, "root-step")?, alter: alteration(root, "root-alter") },
+        kind: text(el, "kind").unwrap_or_default(),
+        text: el.child("kind").and_then(|k| k.attr("text")).map(str::to_string),
+        bass,
+        degrees,
+    });
+    Ok(())
 }
 
 fn barline(el: &El, log: &mut Log) -> Barline {
@@ -308,7 +372,8 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
         match child.name.as_str() {
             "note" => add_note(child, cursor, measure, log)?,
             "attributes" => attributes(child, cursor, part, measure, log)?,
-            "direction" => direction(child, cursor, measure, log),
+            "direction" => direction(child, cursor, measure, log)?,
+            "harmony" => harmony(child, cursor, measure, log)?,
             "barline" => measure.barlines.push(barline(child, log)),
             "backup" => {
                 let back = duration(child, cursor)?;

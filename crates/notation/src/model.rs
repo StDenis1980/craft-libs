@@ -29,6 +29,7 @@ pub struct Measure {
     /// Notes and rests in file order. Voices overlap; sort by [`Event::onset`] as needed.
     pub events: Vec<Event>,
     pub directions: Vec<Direction>,
+    pub harmonies: Vec<Harmony>,
     pub barlines: Vec<Barline>,
 }
 
@@ -49,6 +50,39 @@ pub enum ChangeKind {
     Meter { beats: Vec<u32>, beat_type: u32 },
     /// `sign` is G, F, C, percussion or TAB; `octave` shifts the sounding octave.
     Clef { sign: String, line: Option<u8>, octave: i8 },
+    /// Written to sounding pitch for a transposing instrument: a B-flat clarinet is -1 step, -2
+    /// semitones.
+    Transpose { diatonic: i8, chromatic: i8, octave: i8 },
+}
+
+/// A chord symbol above the staff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Harmony {
+    pub onset: Time,
+    pub staff: Option<u8>,
+    pub root: PitchClass,
+    /// The MusicXML chord quality: "major", "minor-seventh", "suspended-fourth"…
+    pub kind: String,
+    /// How the file spells the quality ("m7"), if it says.
+    pub text: Option<String>,
+    pub bass: Option<PitchClass>,
+    pub degrees: Vec<Degree>,
+}
+
+/// A note name without an octave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PitchClass {
+    pub step: Step,
+    pub alter: f32,
+}
+
+/// A chord degree added, altered or removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Degree {
+    pub value: u8,
+    pub alter: f32,
+    /// "add", "alter" or "subtract".
+    pub kind: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +194,8 @@ pub enum DirectionKind {
     },
     /// A hairpin: "crescendo", "diminuendo" or "stop".
     Wedge(String),
+    /// A sustain pedal mark: "start", "stop", "change"…
+    Pedal(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
