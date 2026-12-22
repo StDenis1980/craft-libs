@@ -467,3 +467,55 @@ fn shapes_are_not_placed_when_the_drawing_and_the_objects_disagree() {
     let (wb, _) = drawing_book(&shapes, &obj_of(0x1E, 1));
     assert!(wb.sheets[0].shapes.is_empty());
 }
+
+fn hf_text(s: &str) -> Vec<u8> {
+    cat(&[&(s.chars().count() as u16).to_le_bytes(), &[0], s.as_bytes()])
+}
+
+#[test]
+fn reads_page_setup_margins_header_footer_and_breaks() {
+    let setup = rec(
+        0x00A1,
+        &cat(&[&u16s(&[9, 85, 3, 1, 2, 0b1000_0000 | 0b0001_0000]), &[0; 4], &0.4f64.to_le_bytes(), &0.5f64.to_le_bytes(), &1u16.to_le_bytes()]),
+    );
+    let breaks = |id: u16, at: &[u16]| {
+        let mut b = (at.len() as u16).to_le_bytes().to_vec();
+        for a in at {
+            b.extend_from_slice(&a.to_le_bytes());
+            b.extend_from_slice(&[0; 4]);
+        }
+        rec(id, &b)
+    };
+    let (wb, _) = book(
+        &[],
+        &cat(&[
+            &setup,
+            &rec(0x0026, &0.9f64.to_le_bytes()),
+            &rec(0x0027, &0.8f64.to_le_bytes()),
+            &rec(0x0028, &1.1f64.to_le_bytes()),
+            &rec(0x0029, &1.2f64.to_le_bytes()),
+            &rec(0x0014, &hf_text("&CTitle &P")),
+            &rec(0x0015, &hf_text("&LFile &F")),
+            &rec(0x0083, &1u16.to_le_bytes()),
+            &rec(0x002B, &1u16.to_le_bytes()),
+            &rec(0x0081, &0x0100u16.to_le_bytes()),
+            &breaks(0x001B, &[30, 60]),
+            &breaks(0x001A, &[4]),
+        ]),
+    );
+    let p = &wb.sheets[0].page;
+    assert_eq!((p.paper, p.scale, p.fit), (Some(9), Some(85), (1, 2)));
+    assert!(p.landscape && p.draft && p.fit_to_page && p.center_h && p.gridlines);
+    assert!(!p.center_v && !p.headings && !p.over_then_down);
+    assert_eq!(p.first_page_number, Some(3));
+    assert_eq!((p.left, p.right, p.top, p.bottom), (Some(0.9), Some(0.8), Some(1.1), Some(1.2)));
+    assert_eq!((p.header_margin, p.footer_margin), (Some(0.4), Some(0.5)));
+    assert_eq!((p.header.as_str(), p.footer.as_str()), ("&CTitle &P", "&LFile &F"));
+    assert_eq!((p.row_breaks.as_slice(), p.col_breaks.as_slice()), ([30, 60].as_slice(), [4].as_slice()));
+}
+
+#[test]
+fn a_sheet_with_no_page_records_states_no_page_setup() {
+    let (wb, _) = book(&[], &[]);
+    assert_eq!(wb.sheets[0].page, craft_xls::PageSetup::default());
+}
