@@ -319,8 +319,8 @@ fn damaged_or_unknown_hyperlinks_are_skipped_with_a_warning() {
     assert!(report.warnings.iter().any(|w| w.contains("hyperlinks")));
 }
 
-/// An AI record ([MS-XLS] 2.4.1) whose data is one 3-D area on the first sheet: link id (1 name,
-/// 2 values, 3 categories), first and last row and column.
+/// An AI record ([MS-XLS] 2.4.1) whose data is one 3-D area on the first sheet: link id (0 name,
+/// 1 values, 2 categories, 3 bubble sizes), first and last row and column.
 fn ai(id: u8, rows: [u16; 2], cols: [u16; 2]) -> Vec<u8> {
     let area = cat(&[&[0x3B], &0u16.to_le_bytes(), &u16s(&[rows[0], rows[1], cols[0], cols[1]])]);
     rec(0x1051, &cat(&[&[id, 2], &[0, 0, 0, 0], &(area.len() as u16).to_le_bytes(), &area]))
@@ -338,9 +338,9 @@ fn chart_substream() -> Vec<u8> {
         cat(&[
             &rec(0x1003, &u16s(&[1, 1, 4, 4, 0, 0])),
             &begin,
-            &ai(1, [0, 0], [name, name]),
-            &ai(2, [1, 4], [col, col]),
-            &ai(3, [1, 4], [0, 0]),
+            &ai(0, [0, 0], [name, name]),
+            &ai(1, [1, 4], [col, col]),
+            &ai(2, [1, 4], [0, 0]),
             &end,
         ])
     };

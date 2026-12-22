@@ -128,7 +128,7 @@ impl Reader {
         Ok(())
     }
 
-    /// AI ([MS-XLS] 2.4.1): which part of a series (or the text) the following data stands for,
+    /// AI ([MS-XLS] 2.4.1; id 0 name, 1 values, 2 categories, 3 bubble sizes): which part of a series (or the text) the following data stands for,
     /// and the reference to its cells.
     fn link(&mut self, c: &mut Cursor<'_, '_>, links: &Links) -> Result<(), Error> {
         let (id, rt) = (c.u8()?, c.u8()?);
@@ -148,9 +148,9 @@ impl Reader {
         }
         let Some(s) = self.series.last_mut() else { return Ok(()) };
         match id {
-            1 => s.name_ref = Some(text),
-            2 => s.values = Some(text),
-            3 => s.categories = Some(text),
+            0 => s.name_ref = Some(text),
+            1 => s.values = Some(text),
+            2 => s.categories = Some(text),
             _ => {}
         }
         Ok(())
