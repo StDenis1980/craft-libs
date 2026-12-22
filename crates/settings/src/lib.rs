@@ -36,6 +36,7 @@
 //! ```
 #![warn(missing_docs)]
 
+pub mod bundle;
 pub mod document;
 pub mod error;
 pub mod files;

@@ -268,6 +268,20 @@ impl<T: Settings> SettingsStore<T> {
         std::mem::take(&mut self.merged_change)
     }
 
+    /// The settings as a bundle the user can keep and restore later; see [`crate::bundle`]. `exclude` names the
+    /// dotted keys that stay on this computer.
+    pub fn export_bundle(&self, exclude: &[&str]) -> Result<String, crate::bundle::BundleError> {
+        crate::bundle::export(&self.value, exclude)
+    }
+
+    /// Applies a bundle: its values replace this store's, keys it lacks and the `exclude`d keys stay, and the result
+    /// is saved like any change. Nothing changes when the bundle is refused.
+    pub fn import_bundle(&mut self, text: &str, exclude: &[&str]) -> Result<crate::bundle::ImportReport, crate::bundle::BundleError> {
+        let (value, report) = crate::bundle::import(&self.value, text, exclude)?;
+        self.set(value);
+        Ok(report)
+    }
+
     /// True when changes are waiting to be saved.
     pub fn is_dirty(&self) -> bool {
         self.dirty
