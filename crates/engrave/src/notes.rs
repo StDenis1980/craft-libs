@@ -396,7 +396,7 @@ fn written_length(p: &Placed) -> u32 {
 }
 
 /// Numbers over (or under) runs of tuplet notes.
-fn tuplets(placed: &[Placed], top: f32, ends: &BTreeMap<usize, f32>, out: &mut Vec<Item>) {
+fn tuplets(placed: &[Placed], top: f32, beams: &[Vec<usize>], ends: &BTreeMap<usize, f32>, out: &mut Vec<Item>) {
     let mut open: BTreeMap<&str, (u32, Vec<usize>)> = BTreeMap::new();
     for (i, p) in placed.iter().enumerate() {
         let voice = p.event.voice.as_str();
@@ -415,14 +415,39 @@ fn tuplets(placed: &[Placed], top: f32, ends: &BTreeMap<usize, f32>, out: &mut V
         let Some((_, members)) = open.remove(voice) else { continue };
         let found: Vec<&Placed> = members.iter().filter_map(|i| placed.get(*i)).collect();
         let (Some(first), Some(last)) = (found.first(), found.last()) else { continue };
-        let up = first.up;
+        let beamed = beams.contains(&members);
+        // A bracket goes above the staff unless another voice needs that side.
+        let shared = placed.iter().any(|p| p.event.voice != first.event.voice && !p.event.hidden);
+        let up = first.up || (!beamed && !shared);
         let edge = members
             .iter()
-            .filter_map(|i| placed.get(*i).map(|p| ends.get(i).copied().unwrap_or_else(|| p.stem_end(top))))
+            .filter_map(|i| {
+                placed.get(*i).map(|p| match ends.get(i) {
+                    Some(end) if p.up == up => *end,
+                    _ if p.positions.is_empty() => top,
+                    _ if p.up == up => p.stem_end(top),
+                    _ => y_of(top, p.high()).min(top),
+                })
+            })
             .fold(if up { f32::MAX } else { f32::MIN }, |a, b| if up { a.min(b) } else { a.max(b) });
-        let y = if up { edge - 0.6 } else { edge + 1.8 };
-        let x = (first.stem_x() + last.stem_x()) / 2.0 - 0.4;
-        out.push(Item::Glyph { x, y, code: glyph::tuplet_digit(actual), scale: 1.0 });
+        let middle = (first.stem_x() + last.stem_x()) / 2.0;
+        // A beam of exactly these notes shows the group by itself.
+        if !beamed {
+            let y = if up { edge - 1.1 } else { edge + 1.1 };
+            let hook = if up { 0.7 } else { -0.7 };
+            let (left, right) = (first.x, last.x + HEAD);
+            for (x1, x2, tip) in [(left, middle - 1.0, left), (middle + 1.0, right, right)] {
+                out.push(Item::Line { x1, y1: y, x2: x2.max(x1), y2: y, width: 0.12 });
+                out.push(Item::Line { x1: tip, y1: y, x2: tip, y2: y + hook, width: 0.12 });
+            }
+        }
+        let y = match (beamed, up) {
+            (true, true) => edge - 0.6,
+            (true, false) => edge + 1.8,
+            (false, true) => edge - 0.5,
+            (false, false) => edge + 1.7,
+        };
+        out.push(Item::Glyph { x: middle - 0.4, y, code: glyph::tuplet_digit(actual), scale: 1.0 });
     }
 }
 
@@ -439,8 +464,9 @@ fn lyrics(p: &Placed, baseline: f32, out: &mut Vec<Item>) {
 pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>) -> Vec<Anchored<'a>> {
     let mut placed = place(staff);
     let mut ends = BTreeMap::new();
-    for group in beam_groups(&placed) {
-        draw_beam(&mut placed, &group, staff.top, &mut ends, out);
+    let beams = beam_groups(&placed);
+    for group in &beams {
+        draw_beam(&mut placed, group, staff.top, &mut ends, out);
     }
     let mut anchored = Vec::new();
     for (i, p) in placed.iter().enumerate() {
@@ -461,6 +487,6 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         let y = y_of(staff.top, if p.up { p.low() } else { p.high() }) + if p.up { 0.8 } else { -0.8 };
         anchored.push(Anchored { event: p.event, points, outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up } });
     }
-    tuplets(&placed, staff.top, &ends, out);
+    tuplets(&placed, staff.top, &beams, &ends, out);
     anchored
 }

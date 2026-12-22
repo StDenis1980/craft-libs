@@ -60,10 +60,32 @@ fn syllables_do_not_run_into_each_other() {
 #[test]
 fn svg_escapes_text_and_embeds_the_font() {
     let options = Options::default();
-    let pages = engrave(&score(&note("", "C", 1024, "whole"), 1), &options).unwrap();
+    let mut titled = score(&note("", "C", 1024, "whole"), 1);
+    titled.title = "A < B".to_string();
+    let pages = engrave(&titled, &options).unwrap();
     let svg = to_svg(&pages[0], &options, &SvgOptions { font: Some(b"font"), font_family: "" });
     assert!(svg.contains("A &lt; B"));
     assert!(svg.contains("base64,Zm9udA==)"));
+}
+
+#[test]
+fn the_files_line_and_page_breaks_are_kept() {
+    let whole = note("", "C", 1024, "whole");
+    let broken = |print: &str| {
+        let mut score = score(&whole, 4);
+        let measure = &mut score.parts[0].measures[2];
+        measure.new_system = print == "system";
+        measure.new_page = print == "page";
+        engrave(&score, &Options::default()).unwrap()
+    };
+    let rows = |pages: &[Page]| {
+        let heads = glyphs(pages, '\u{E0A2}');
+        heads.windows(2).filter(|w| w[1].1 > w[0].1).count() + 1
+    };
+    assert_eq!(rows(&broken("")), 1);
+    assert_eq!(rows(&broken("system")), 2);
+    assert_eq!(rows(&broken("page")), 2);
+    assert_eq!(broken("page").len(), 1, "a page break is not kept on a nearly empty page");
 }
 
 /// Absurd but importable values are refused or drawn; they never panic or loop.

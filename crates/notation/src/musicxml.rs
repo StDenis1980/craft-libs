@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use craft_xml::{El, Options};
 
+use crate::model::PageSetup;
 use crate::{
     Barline, Change, ChangeKind, Degree, Direction, DirectionKind, Event, Harmony, Lyric, Measure, Note, NoteValue, Part, Pitch, PitchClass, Score,
     Span, Step, Time,
@@ -285,8 +286,14 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
                 let name = if d.name == "other-dynamics" { d.text().trim().to_string() } else { d.name.clone() };
                 DirectionKind::Dynamic(name)
             })),
-            "words" | "rehearsal" => kinds.push(DirectionKind::Text(mark.text().into_owned())),
-            "pedal" => kinds.push(DirectionKind::Pedal(mark.attr("type").unwrap_or_default().to_string())),
+            "words" | "rehearsal" => {
+                let bold = mark.name == "rehearsal" || mark.attr("font-weight") == Some("bold");
+                kinds.push(DirectionKind::Text { text: mark.text().into_owned(), bold });
+            }
+            "pedal" => {
+                let line = mark.attr("line") == Some("yes");
+                kinds.push(DirectionKind::Pedal { mark: mark.attr("type").unwrap_or_default().to_string(), line });
+            }
             "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
             "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
                 (Some(beat), Some(per_minute)) => {
@@ -384,7 +391,11 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
                 let ahead = duration(child, cursor)?;
                 cursor.position = advance(cursor.position, ahead)?;
             }
-            "print" | "sound" => {}
+            "print" => {
+                measure.new_page |= child.attr("new-page") == Some("yes");
+                measure.new_system |= child.attr("new-system") == Some("yes");
+            }
+            "sound" => {}
             other => log.skip(other),
         }
     }
@@ -420,6 +431,54 @@ fn composer(root: &El) -> String {
         .unwrap_or_default()
 }
 
+const MAX_CREDIT_LINES: usize = 6;
+
+/// The centred credits of the first page other than the title, split into the lines that go
+/// under the title and those that go to the foot of the page.
+fn credits(root: &El, title: &str) -> (Vec<String>, Vec<String>) {
+    let rights: Vec<String> =
+        root.child("identification").into_iter().flat_map(|i| i.children("rights")).map(|r| r.text().trim().to_string()).collect();
+    let mut subtitles = Vec::new();
+    let mut footer: Vec<String> = rights.iter().flat_map(|r| r.lines()).map(|l| l.trim().to_string()).collect();
+    let first_page = root.children("credit").filter(|c| c.attr("page").is_none_or(|p| p == "1"));
+    for words in first_page.filter_map(|c| c.child("credit-words")) {
+        if words.attr("justify") != Some("center") && words.attr("halign") != Some("center") {
+            continue;
+        }
+        // Exporters disagree on where credit coordinates start, so go by the wording.
+        let whole = words.text();
+        let notice = whole.contains('©') || whole.to_lowercase().contains("copyright");
+        for line in whole.lines().map(str::trim).filter(|l| !l.is_empty() && *l != title) {
+            let target = if notice { &mut footer } else { &mut subtitles };
+            if !footer_has(&rights, line) && !target.iter().any(|t| t == line) {
+                target.push(line.to_string());
+            }
+        }
+    }
+    footer.retain(|l| !l.is_empty());
+    subtitles.truncate(MAX_CREDIT_LINES);
+    footer.truncate(MAX_CREDIT_LINES);
+    (subtitles, footer)
+}
+
+fn footer_has(rights: &[String], line: &str) -> bool {
+    rights.iter().any(|r| r.contains(line))
+}
+
+/// MusicXML measures a page in tenths of a staff space.
+fn page_setup(root: &El) -> Option<PageSetup> {
+    let spaces = |el: &El, name: &str| text(el, name)?.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| v / 10.0);
+    let defaults = root.child("defaults")?;
+    let page = defaults.child("page-layout")?;
+    let margin = page.child("page-margins").and_then(|m| spaces(m, "left-margin")).unwrap_or(0.0);
+    let system_distance = defaults.child("system-layout").and_then(|s| spaces(s, "system-distance")).unwrap_or(0.0);
+    let scaling = defaults.child("scaling");
+    let size = |name: &str| scaling.and_then(|s| spaces(s, name));
+    // `millimeters` per `tenths`; `spaces` has divided both by ten, and a space is ten tenths.
+    let space_mm = size("millimeters").zip(size("tenths")).filter(|(_, t)| *t > 0.0).map_or(0.0, |(mm, t)| mm / t * 10.0);
+    Some(PageSetup { space_mm, width: spaces(page, "page-width")?, height: spaces(page, "page-height")?, margin, system_distance })
+}
+
 /// Reads an uncompressed `score-partwise` MusicXML document.
 ///
 /// A file whose tags do not close (a cut-off download) is refused rather than read in part.
@@ -446,5 +505,6 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
         parts.push(read_part(el, name, &mut log)?);
     }
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
-    Ok(Import { score: Score { title, composer: composer(&root), parts }, skipped })
+    let (subtitles, footer) = credits(&root, &title);
+    Ok(Import { score: Score { page: page_setup(&root), title, subtitles, footer, composer: composer(&root), parts }, skipped })
 }

@@ -35,7 +35,7 @@ fn chord_symbols_transposition_pedal_and_offset() {
     let chord = &measure.harmonies[0];
     assert_eq!((chord.kind.as_str(), chord.bass.is_some(), chord.degrees.len()), ("dominant", true, 1));
     assert!(measure.changes.iter().any(|c| matches!(c.kind, ChangeKind::Transpose { chromatic: -2, .. })));
-    let pedal = measure.directions.iter().find(|d| matches!(d.kind, DirectionKind::Pedal(_))).unwrap();
+    let pedal = measure.directions.iter().find(|d| matches!(d.kind, DirectionKind::Pedal { .. })).unwrap();
     // Written at the end of the bar, moved back one quarter by `offset`.
     assert_eq!(Some(pedal.onset), time(1, 2));
 }

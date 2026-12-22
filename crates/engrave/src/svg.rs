@@ -91,12 +91,11 @@ pub fn to_svg(page: &Page, options: &Options, svg: &SvgOptions) -> String {
     let family = escape(family).replace('\'', "");
     let (w, h) = (options.width, options.height);
     let mut out = String::new();
-    // 1.65 mm to a staff space, so A4 options give an A4 sheet.
     let _ = writeln!(
         out,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.1}mm" height="{:.1}mm" viewBox="0 0 {w} {h}" font-family="serif">"#,
-        w * 1.65,
-        h * 1.65
+        w * options.space_mm,
+        h * options.space_mm
     );
     out.push_str("<style>");
     if let Some(bytes) = svg.font {

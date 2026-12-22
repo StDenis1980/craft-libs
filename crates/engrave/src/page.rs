@@ -1,7 +1,8 @@
 //! Systems and pages: clefs, key and meter signatures, barlines, symbols above and below the
 //! staves, and the curves that join notes.
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, Part, Pitch, Score, Time};
 
@@ -41,6 +42,14 @@ struct Carry {
     ties: HashMap<(usize, u8, i32), Open>,
     slurs: HashMap<(usize, String, u8), Open>,
     wedges: HashMap<usize, (Open, bool)>,
+    pedals: BTreeMap<usize, PedalLine>,
+}
+
+/// Where the unfinished part of a part's pedal line starts.
+#[derive(Clone, Copy)]
+struct PedalLine {
+    x: f32,
+    y: f32,
 }
 
 /// Where a measure goes on its system.
@@ -195,6 +204,13 @@ struct Sheet {
 }
 
 impl Layout<'_> {
+    /// From the top of one system to the top of the next.
+    fn advance(&self) -> f32 {
+        let lowest = self.staves.iter().map(|s| s.offset).fold(0.0, f32::max);
+        let highest = self.staves.iter().map(|s| s.offset).fold(lowest, f32::min);
+        self.height.max(lowest - highest + 4.0 + self.options.system_distance)
+    }
+
     fn right(&self) -> f32 {
         self.options.width - self.options.margin
     }
@@ -292,16 +308,20 @@ impl Layout<'_> {
             let x = slot.note_x(spacing, direction.onset);
             match &direction.kind {
                 DirectionKind::Dynamic(name) => dynamic(name, x, top + 6.8, out),
-                DirectionKind::Text(text) => {
+                DirectionKind::Text { text, bold } => {
                     let y = if measure.harmonies.is_empty() { top - 1.6 } else { top - 4.4 };
-                    out.push(Item::Text { x, y, size: 1.7, anchor: Anchor::Start, bold: false, italic: true, text: text.clone() });
+                    let size = if *bold { 2.0 } else { 1.7 };
+                    out.push(Item::Text { x, y, size, anchor: Anchor::Start, bold: *bold, italic: !*bold, text: text.clone() });
                 }
                 DirectionKind::Tempo { per_minute, .. } => {
                     out.push(Item::Glyph { x, y: top - 4.2, code: glyph::METRONOME_QUARTER, scale: 0.7 });
                     let text = format!("= {per_minute}");
                     out.push(Item::Text { x: x + 1.2, y: top - 4.2, size: 1.7, anchor: Anchor::Start, bold: true, italic: false, text });
                 }
-                DirectionKind::Pedal(kind) => pedal(kind, x, top + 7.8, out),
+                DirectionKind::Pedal { mark, line } => {
+                    let point = Point { x, y: top + 7.8, stem_up: true };
+                    pedal(mark, *line, point, carry.pedals.entry(p), out);
+                }
                 DirectionKind::Wedge(kind) => {
                     let point = Point { x, y: top + 6.5, stem_up: true };
                     if kind == "stop" {
@@ -360,13 +380,39 @@ fn dynamic(name: &str, x: f32, y: f32, out: &mut Vec<Item>) {
     }
 }
 
-fn pedal(kind: &str, x: f32, y: f32, out: &mut Vec<Item>) {
-    if matches!(kind, "stop" | "change") {
-        out.push(Item::Glyph { x: x - 1.0, y, code: glyph::PEDAL_UP, scale: 0.8 });
-    }
-    if matches!(kind, "start" | "change") {
-        let dx = if kind == "change" { 0.6 } else { 0.0 };
-        out.push(Item::Glyph { x: x + dx, y, code: glyph::PEDAL_DOWN, scale: 0.8 });
+/// The pedal sign, or for a file that asks for lines, a line under the held notes with a
+/// notch where the pedal is changed.
+fn pedal(mark: &str, lined: bool, at: Point, open: Entry<usize, PedalLine>, out: &mut Vec<Item>) {
+    let Point { x, y, .. } = at;
+    let glyph = |code, x| Item::Glyph { x, y, code, scale: 0.8 };
+    let line = |x1, y1, x2, y2| Item::Line { x1, y1, x2, y2, width: 0.12 };
+    match (mark, open) {
+        ("start", open) => {
+            out.push(glyph(glyph::PEDAL_DOWN, x));
+            if lined {
+                *open.or_insert(PedalLine { x, y }) = PedalLine { x: x + 3.0, y };
+            }
+        }
+        ("change", Entry::Occupied(mut open)) => {
+            let from = *open.get();
+            if x - 0.6 > from.x {
+                out.push(line(from.x, from.y, x - 0.6, from.y));
+            }
+            out.push(line(x - 0.6, from.y, x, from.y - 1.0));
+            out.push(line(x, from.y - 1.0, x + 0.6, from.y));
+            open.insert(PedalLine { x: x + 0.6, y: from.y });
+        }
+        ("stop", Entry::Occupied(open)) => {
+            let from = open.remove();
+            out.push(line(from.x, from.y, x.max(from.x), from.y));
+            out.push(line(x.max(from.x), from.y, x.max(from.x), from.y - 1.0));
+        }
+        ("change", Entry::Vacant(_)) => {
+            out.push(glyph(glyph::PEDAL_UP, x - 1.0));
+            out.push(glyph(glyph::PEDAL_DOWN, x + 0.6));
+        }
+        ("stop", Entry::Vacant(_)) => out.push(glyph(glyph::PEDAL_UP, x - 1.0)),
+        _ => {}
     }
 }
 
@@ -415,23 +461,63 @@ fn name_width(part: &Part) -> f32 {
     part.name.chars().count().min(24) as f32 * 0.85
 }
 
-/// Which measures go on each system: as many as fit.
+/// How much wider than the page a line the file asks for may be before it is split.
+const SQUEEZE: f32 = 1.08;
+
+/// Which measures go on each system: the file's own line breaks, and as many as fit in a
+/// file without them. A line of the file that is too long for the page is split evenly.
 fn break_systems(layout: &Layout, spacings: &[Spacing]) -> Vec<Vec<usize>> {
-    let mut systems: Vec<Vec<usize>> = Vec::new();
-    let mut used = 0.0;
     let room = layout.right() - layout.options.margin - layout.indent - 8.0;
-    for (i, spacing) in spacings.iter().enumerate() {
-        let width = spacing.notes + spacing.lead;
-        match systems.last_mut() {
-            Some(system) if used + width <= room => system.push(i),
+    let widths: Vec<f32> = spacings.iter().map(|s| s.notes + s.lead).collect();
+    let all: Vec<usize> = (0..spacings.len()).collect();
+    let mut systems = Vec::new();
+    for asked in all.chunk_by(|_, next| !starts(layout.score, *next, |m| m.new_system || m.new_page)) {
+        if asked.len() == all.len() {
+            systems.extend(fill(asked, &widths, room));
+        } else {
+            systems.extend(split_evenly(asked, &widths, room * SQUEEZE));
+        }
+    }
+    systems
+}
+
+/// Puts as many measures on each line as fit in `room`; a wider measure gets its own.
+fn fill(measures: &[usize], widths: &[f32], room: f32) -> Vec<Vec<usize>> {
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for &i in measures {
+        let width = widths.get(i).copied().unwrap_or(0.0);
+        match lines.last_mut() {
+            Some(line) if used + width <= room => line.push(i),
             _ => {
-                systems.push(vec![i]);
+                lines.push(vec![i]);
                 used = 0.0;
             }
         }
         used += width;
     }
-    systems
+    lines
+}
+
+/// The fewest lines that hold `measures`, made as alike in width as their order allows.
+fn split_evenly(measures: &[usize], widths: &[f32], room: f32) -> Vec<Vec<usize>> {
+    let fewest = fill(measures, widths, room).len();
+    // Narrow the lines for as long as that does not take one more of them.
+    let (mut low, mut high) = (0.0, room);
+    for _ in 0..16 {
+        let middle = (low + high) / 2.0;
+        if fill(measures, widths, middle).len() > fewest {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    fill(measures, widths, high)
+}
+
+/// Whether any part's measure `index` passes `test`.
+fn starts(score: &Score, index: usize, test: impl Fn(&Measure) -> bool) -> bool {
+    score.parts.iter().filter_map(|p| p.measures.get(index)).any(test)
 }
 
 impl Layout<'_> {
@@ -461,7 +547,9 @@ impl Layout<'_> {
                 out.push(Item::Glyph { x: left - 1.4, y: y + height, code: glyph::BRACE, scale: height / 4.0 });
             }
             let name = if system == 0 { part.name.clone() } else { part.name.chars().take(3).collect::<String>() + "." };
-            out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+            if self.score.parts.len() > 1 {
+                out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+            }
         }
         self.prefix(carry, system == 0)
     }
@@ -474,10 +562,17 @@ impl Layout<'_> {
             self.first_meter(&tops, &mut sheet.items);
         }
         let mut x = self.options.margin + self.indent + prefix;
+        // Pedals still down carry on from the start of this line.
+        for pedal in carry.pedals.values_mut() {
+            *pedal = PedalLine { x, y: line.top + pedal.y };
+        }
         let found = || line.measures.iter().filter_map(|i| line.spacings.get(*i));
         let notes: f32 = found().map(|s| s.notes).sum();
         let leads: f32 = found().map(|s| s.lead).sum();
-        let free = (self.right() - x - leads).max(1.0);
+        // A new time signature on the next line is announced at the end of this one.
+        let coming = line.measures.last().and_then(|last| self.meter_at(last + 1));
+        let announced = if coming.is_some() { 3.0 } else { 0.0 };
+        let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full.
         let stretch = if line.justify || notes > free * 0.7 { free / notes.max(1.0) } else { 1.0 };
         for &index in line.measures {
@@ -493,6 +588,15 @@ impl Layout<'_> {
             self.barlines(slot, &tops, &mut sheet.items);
             x += width;
         }
+        if let Some((beats, beat_type)) = coming {
+            for top in &tops {
+                draw_meter(&beats, beat_type, x + 0.8, *top, &mut sheet.items);
+            }
+        }
+        for pedal in carry.pedals.values_mut() {
+            sheet.items.push(Item::Line { x1: pedal.x, y1: pedal.y, x2: self.right(), y2: pedal.y, width: 0.12 });
+            pedal.y -= line.top;
+        }
         if let (Some(top), Some(first)) = (tops.first(), line.measures.first())
             && *first > 0
         {
@@ -500,6 +604,15 @@ impl Layout<'_> {
             let x = self.options.margin + self.indent;
             sheet.items.push(Item::Text { x, y: top - 1.0, size: 1.3, anchor: Anchor::Start, bold: false, italic: true, text });
         }
+    }
+
+    /// The time signature that starts at measure `index`.
+    fn meter_at(&self, index: usize) -> Option<(Vec<u32>, u32)> {
+        let measure = self.score.parts.first().and_then(|p| p.measures.get(index))?;
+        measure.changes.iter().filter(|c| c.onset == Time::ZERO).find_map(|c| match &c.kind {
+            ChangeKind::Meter { beats, beat_type } => Some((beats.clone(), *beat_type)),
+            _ => None,
+        })
     }
 
     fn first_meter(&self, tops: &[f32], out: &mut Vec<Item>) {
@@ -547,11 +660,36 @@ fn opening(layout: &Layout, carry: &mut Carry) {
     }
 }
 
-fn titles(score: &Score, options: &Options, out: &mut Vec<Item>) {
+/// The title block; returns the room it takes below the top margin.
+fn titles(score: &Score, options: &Options, out: &mut Vec<Item>) -> f32 {
     let text = |x: f32, y: f32, size: f32, anchor, bold, text: &str| Item::Text { x, y, size, anchor, bold, italic: false, text: text.to_string() };
-    out.push(text(options.width / 2.0, options.margin + 3.5, 3.8, Anchor::Middle, true, &score.title));
-    out.push(text(options.width - options.margin, options.margin + 7.0, 1.7, Anchor::End, false, &score.composer));
+    let middle = options.width / 2.0;
+    out.push(text(middle, options.margin + 3.5, 3.8, Anchor::Middle, true, &score.title));
+    let mut y = options.margin + 3.5;
+    for line in &score.subtitles {
+        y += 2.8;
+        out.push(text(middle, y, 1.9, Anchor::Middle, false, line));
+    }
+    out.push(text(options.width - options.margin, y + 3.5, 1.7, Anchor::End, false, &score.composer));
+    y - options.margin + 6.5
 }
+
+/// The foot lines of a page, and its number after the first.
+fn page_marks(score: &Score, options: &Options, number: usize, out: &mut Vec<Item>) {
+    let bottom = options.height - options.margin;
+    for (i, line) in score.footer.iter().rev().enumerate() {
+        let y = bottom + 2.0 - i as f32 * 1.6;
+        let text = line.clone();
+        out.push(Item::Text { x: options.width / 2.0, y, size: 1.2, anchor: Anchor::Middle, bold: false, italic: false, text });
+    }
+    if number > 1 {
+        let (x, anchor) = if number.is_multiple_of(2) { (options.margin, Anchor::Start) } else { (options.width - options.margin, Anchor::End) };
+        out.push(Item::Text { x, y: options.margin - 1.5, size: 1.7, anchor, bold: false, italic: false, text: number.to_string() });
+    }
+}
+
+/// The most extra room a page puts between two systems to reach its foot.
+const MAX_SPREAD: f32 = 12.0;
 
 pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let measures = score.parts.iter().map(|p| p.measures.len()).max().unwrap_or(0);
@@ -563,7 +701,8 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
         return Err(Error::TooLarge);
     }
     let (staves, height) = staff_offsets(score)?;
-    let indent = score.parts.iter().map(name_width).fold(0.0, f32::max) + 3.0;
+    // A score for one part needs no name before its lines.
+    let indent = if score.parts.len() > 1 { score.parts.iter().map(name_width).fold(0.0, f32::max) + 3.0 } else { 0.0 };
     let layout = Layout { score, options, staves, height, indent };
     let usable = options.width - 2.0 * options.margin - indent;
     if usable.is_nan() || usable < 30.0 || options.height - 2.0 * options.margin < height + 10.0 {
@@ -573,19 +712,48 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let systems = break_systems(&layout, &spacings);
     let mut carry = Carry::default();
     opening(&layout, &mut carry);
-    let mut pages = Vec::new();
-    let mut sheet = Sheet::default();
-    titles(score, options, &mut sheet.items);
-    let mut y = options.margin + 10.0;
+    let mut title = Sheet::default();
+    let first = options.margin + titles(score, options, &mut title.items);
+    let bottom = options.height - options.margin - score.footer.len() as f32 * 1.6;
+    // Which systems share a page, then where they sit on it.
+    let advance = layout.advance();
+    let mut filled: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut y = first;
     for (number, members) in systems.iter().enumerate() {
-        if y + layout.height > options.height - options.margin && y > options.margin + 0.1 {
-            pages.push(Page { items: std::mem::take(&mut sheet.items) });
+        // The file's page break is kept only on a page full enough not to look cut short.
+        let full = y - options.margin > 0.55 * (options.height - 2.0 * options.margin);
+        let asked = full && members.first().is_some_and(|i| starts(score, *i, |m| m.new_page));
+        if (asked || y + layout.height > bottom) && filled.last().is_some_and(|p| !p.is_empty()) {
+            filled.push(Vec::new());
             y = options.margin;
         }
-        let line = Line { number, measures: members, spacings: &spacings, top: y, justify: number + 1 < systems.len() };
-        layout.system(line, &mut carry, &mut sheet);
-        y += layout.height;
+        if let Some(page) = filled.last_mut() {
+            page.push(number);
+        }
+        y += advance;
     }
-    pages.push(Page { items: sheet.items });
+    let mut pages: Vec<Page> = Vec::new();
+    let mut sheet = title;
+    for (index, numbers) in filled.iter().enumerate() {
+        let top = if index == 0 { first } else { options.margin };
+        // A page that is not the last spreads its systems down to the foot.
+        let gaps = numbers.len().saturating_sub(1) as f32;
+        let spare = bottom - top - layout.height - gaps * advance;
+        let spread = if index + 1 < filled.len() && gaps > 0.0 { (spare / gaps).clamp(0.0, MAX_SPREAD) } else { 0.0 };
+        for (row, &number) in numbers.iter().enumerate() {
+            let Some(members) = systems.get(number) else { continue };
+            let top = top + row as f32 * (advance + spread);
+            let line = Line { number, measures: members, spacings: &spacings, top, justify: number + 1 < systems.len() };
+            layout.system(line, &mut carry, &mut sheet);
+            // The first half of a curve broken here belongs to the line before.
+            let halves = std::mem::take(&mut sheet.earlier);
+            match pages.last_mut().filter(|_| row == 0) {
+                Some(before) => before.items.extend(halves),
+                None => sheet.items.extend(halves),
+            }
+        }
+        page_marks(score, options, index + 1, &mut sheet.items);
+        pages.push(Page { items: std::mem::take(&mut sheet.items) });
+    }
     Ok(pages)
 }

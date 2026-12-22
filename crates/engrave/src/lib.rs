@@ -28,12 +28,31 @@ pub struct Options {
     pub width: f32,
     pub height: f32,
     pub margin: f32,
+    /// The least room from the bottom of one system to the top of the next.
+    pub system_distance: f32,
+    /// The printed size of one staff space.
+    pub space_mm: f32,
+}
+
+impl Options {
+    /// The page the file was laid out for, or the default where it says nothing usable.
+    pub fn for_score(score: &craft_notation::Score) -> Self {
+        let sane = |v: f32, low: f32, high: f32| v >= low && v <= high;
+        match score.page {
+            Some(p) if sane(p.width, 60.0, 600.0) && sane(p.height, 60.0, 900.0) && sane(p.margin, 0.0, p.width / 4.0) => {
+                let system_distance = p.system_distance.clamp(0.0, 40.0);
+                let space_mm = if sane(p.space_mm, 0.5, 5.0) { p.space_mm } else { Options::default().space_mm };
+                Options { width: p.width, height: p.height, margin: p.margin, system_distance, space_mm }
+            }
+            _ => Options::default(),
+        }
+    }
 }
 
 impl Default for Options {
     /// A4 with a staff space of 1.65 mm (a 6.6 mm staff) and 12 mm margins.
     fn default() -> Self {
-        Options { width: 127.0, height: 180.0, margin: 7.0 }
+        Options { width: 127.0, height: 180.0, margin: 7.0, system_distance: 0.0, space_mm: 1.65 }
     }
 }
 
@@ -98,7 +117,8 @@ pub enum Error {
     PageTooSmall,
 }
 
-/// Lays the score out. The score's own page and system breaks are not used.
+/// Lays the score out. The score's own system breaks are kept, and its page
+/// breaks where they do not leave a page half empty.
 pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     page::engrave(score, options)
 }

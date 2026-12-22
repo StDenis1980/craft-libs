@@ -52,7 +52,16 @@ pub fn chord_name(harmony: &Harmony) -> String {
         other => harmony.text.as_deref().unwrap_or(other),
     };
     let mut name = format!("{}{quality}", note(harmony.root));
+    // A third taken out and a second or fourth put in is a suspension.
+    let has = |kind: &str, value| harmony.degrees.iter().any(|d| d.kind == kind && d.value == value && d.alter == 0.0);
+    let suspended = [4, 2].into_iter().find(|v| has("subtract", 3) && has("add", *v));
+    if let Some(value) = suspended {
+        name.push_str(&format!("sus{value}"));
+    }
     for degree in &harmony.degrees {
+        if suspended.is_some_and(|v| degree.value == 3 && degree.kind == "subtract" || degree.value == v && degree.kind == "add") {
+            continue;
+        }
         let sign = match degree.alter {
             a if a > 0.0 => "♯",
             a if a < 0.0 => "♭",
