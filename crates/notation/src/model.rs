@@ -168,6 +168,8 @@ pub struct Event {
     pub tuplet: Option<(u32, u32)>,
     pub grace: bool,
     pub cue: bool,
+    /// Takes its time but is not printed (`print-object="no"`).
+    pub hidden: bool,
     pub slurs: Vec<Span>,
     pub beams: Vec<Span>,
     /// MusicXML names: "staccato", "accent", "fermata"…

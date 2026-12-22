@@ -15,13 +15,14 @@ fn voices_chords_tuplets_and_skipped_elements() {
     assert!(measure.changes.iter().any(|c| c.kind == ChangeKind::Meter { beats: vec![3], beat_type: 4 }));
 
     let events = &measure.events;
-    assert_eq!(events.len(), 5, "the chord note joins its event");
+    assert_eq!(events.len(), 6, "the chord note joins its event");
+    assert!(events[4].hidden && !events[5].hidden);
     // Three triplet eighths fill one quarter exactly.
     assert_eq!(Some(events[3].onset), time(1, 4));
     assert_eq!(events[3].notes.len(), 2);
     assert!(events[3].notes[0].tie_start);
     // `backup` returns the second voice to the barline.
-    assert_eq!((events[4].onset, events[4].staff, Some(events[4].duration)), (Time::ZERO, 2, time(3, 4)));
+    assert_eq!((events[5].onset, events[5].staff, Some(events[5].duration)), (Time::ZERO, 2, time(3, 4)));
 
     let skipped: Vec<&str> = import.skipped.iter().map(|s| s.element.as_str()).collect();
     assert_eq!(skipped, ["figured-bass"]);

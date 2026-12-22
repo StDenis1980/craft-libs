@@ -173,6 +173,7 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
         tuplet: None,
         grace,
         cue: el.child("cue").is_some(),
+        hidden: el.attr("print-object") == Some("no"),
         slurs: Vec::new(),
         beams: Vec::new(),
         articulations: Vec::new(),
