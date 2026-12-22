@@ -290,3 +290,39 @@ fn a_tie_reaches_over_the_barline_and_can_be_taken_back() {
     editor.change_pitch(at(1, 0), PitchChange::Step(1)).unwrap();
     assert!(editor.tie(at(0, 0)).is_err());
 }
+
+#[test]
+fn a_note_is_split_into_a_triplet_filled_and_joined_again() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::C, Some((NoteValue::Quarter, 0))).unwrap();
+    let plain = text(&editor);
+    editor.triplet(at(0, 0)).unwrap();
+    let events = |editor: &Editor| editor.import().score.parts[0].measures[0].events.clone();
+    let three: Vec<_> = events(&editor).into_iter().filter(|e| e.voice == "1").take(3).collect();
+    assert!(three.iter().all(|e| e.value == Some(NoteValue::Eighth) && e.tuplet == Some((3, 2))));
+    // Together they last the quarter they were made of.
+    assert!(three[2].onset > three[1].onset && three[1].onset > three[0].onset);
+    editor.write(at(0, 1), Step::D, None).unwrap();
+    assert!(editor.triplet(at(0, 0)).is_err(), "a second note would be lost");
+    editor.write_rest(at(0, 1), None).unwrap();
+    editor.triplet(at(0, 1)).unwrap();
+    assert_eq!(events(&editor)[0].value, Some(NoteValue::Quarter));
+    assert!(events(&editor)[0].tuplet.is_none());
+    assert_eq!(editor.import().score.parts[0].measures[0].events.len(), 3, "quarter, quarter rest, the other staff");
+    for _ in 0..4 {
+        editor.undo().unwrap();
+    }
+    assert_eq!(text(&editor), plain);
+}
+
+#[test]
+fn a_rest_takes_the_place_of_a_whole_chord() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::D, Some((NoteValue::Quarter, 0))).unwrap();
+    editor.add_to_chord(at(0, 0), Step::F).unwrap();
+    let chord = text(&editor);
+    editor.write_rest(at(0, 0), None).unwrap();
+    assert!(editor.import().score.parts[0].measures[0].events[0].notes.is_empty());
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), chord);
+}

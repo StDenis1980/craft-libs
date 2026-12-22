@@ -224,16 +224,35 @@ impl NoteXml {
         let at = self.children.iter().position(|c| rank(&c.name) > rank("tie")).unwrap_or(self.children.len());
         let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
         self.children.insert(at, Child { lead, name: "tie".into(), xml: format!("<tie type=\"{end}\"/>") });
-        let tied = format!("<tied type=\"{end}\"/>");
+        self.notate(format!("<tied type=\"{end}\"/>"));
+    }
+
+    /// Adds a mark to the note's `<notations>`, making them if there are none.
+    pub fn notate(&mut self, mark: String) {
         let open = self.children.iter_mut().find(|c| c.name == "notations" && c.xml.ends_with("</notations>"));
         match open {
             Some(notations) => {
                 let close = notations.xml.len() - "</notations>".len();
-                notations.xml.insert_str(close, &tied);
+                notations.xml.insert_str(close, &mark);
                 self.changed = true;
             }
-            None => self.set("notations", format!("<notations>{tied}</notations>")),
+            None => self.set("notations", format!("<notations>{mark}</notations>")),
         }
+    }
+
+    /// Counts the note as one of three played in the time of two; `end` marks the first and
+    /// the last of the group.
+    pub fn triplet(&mut self, end: Option<&str>) {
+        self.set("time-modification", "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>".into());
+        if let Some(end) = end {
+            self.notate(format!("<tuplet type=\"{end}\"/>"));
+        }
+    }
+
+    /// Stops counting the note as one of a group.
+    pub fn untriplet(&mut self) {
+        self.drop_all(&["time-modification"]);
+        self.filter_notations(|name, _| name != "tuplet");
     }
 
     /// Becomes the first note of its chord.

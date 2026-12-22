@@ -69,6 +69,10 @@ pub enum EditError {
     NotEmpty,
     #[error("a tie needs the same note or a rest right after this one")]
     NothingToTie,
+    #[error("a triplet cannot be made of this note")]
+    NoTriplet,
+    #[error("a triplet with notes after its first one stays")]
+    TripletInUse,
 }
 
 pub struct Editor {
@@ -334,13 +338,142 @@ impl Editor {
         Ok(target)
     }
 
+    /// Puts a rest where the note at `at` and its chord are, or where a rest is, with `length`
+    /// if there is room for it. One undo step.
+    pub fn write_rest(&mut self, at: NoteRef, length: Option<(NoteValue, u8)>) -> Result<(), EditError> {
+        self.grouped(|editor| {
+            while !editor.begin(at)?.slot(at)?.rest {
+                editor.delete(at)?;
+            }
+            let Some((value, dots)) = length else { return Ok(()) };
+            match editor.set_length(at, value, dots) {
+                Ok(()) | Err(EditError::NoRoom | EditError::Unwritable | EditError::FixedLength) => Ok(()),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    /// Makes three of the note or rest at `at` in its own time, itself first and two rests
+    /// after it; on a triplet whose other two places are empty, makes it one again.
+    pub fn triplet(&mut self, at: NoteRef) -> Result<(), EditError> {
+        let edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let measure = edit.measure(at.measure)?;
+        let event = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        if event.grace {
+            return Err(EditError::NoTriplet);
+        }
+        if let Some(tuplet) = event.tuplet {
+            return self.join_triplet(at, tuplet);
+        }
+        let (value, dots) = match event.value {
+            Some(value) => (value, event.dots),
+            None => written_as(event.duration).ok_or(EditError::NoTriplet)?,
+        };
+        let place = VALUES.iter().position(|v| v.0 == value).filter(|_| dots == 0).ok_or(EditError::NoTriplet)?;
+        let (_, name, _) = *VALUES.get(place + 1).ok_or(EditError::NoTriplet)?;
+        let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
+        let ticks = event.duration.num() * divisions * 4;
+        if !ticks.is_multiple_of(event.duration.den()) {
+            return Err(EditError::NoTriplet);
+        }
+        let ticks = ticks / event.duration.den();
+        self.grouped(|editor| {
+            // A file counting too coarsely for thirds is made to count finer.
+            let finer = if ticks.is_multiple_of(3) { 1 } else { 3 };
+            if finer > 1 {
+                let text = xml::rescale(&editor.text, at.part, finer).ok_or(EditError::Unwritable)?;
+                editor.set_text(text)?;
+            }
+            let third = ticks * finer / 3;
+            let mut edit = editor.begin(at)?;
+            let chosen = edit.slot(at)?;
+            let measure = edit.measure(at.measure)?;
+            let event = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+            let members: Vec<usize> = slots(measure).iter().filter(|s| s.event == chosen.event).map(|s| s.index).collect();
+            edit.unbeam(at.measure, chosen.event)?;
+            for &index in &members {
+                edit.cut_ties(NoteRef { note: index, ..at }, false, true)?;
+                let note = edit.note(at.measure, index)?;
+                note.set_length(third, name, 0);
+                note.triplet((members.first() == Some(&index)).then_some("start"));
+            }
+            let voice = event.voice.clone();
+            let staff = (edit.part.staves > 1).then_some(event.staff);
+            let rest = |end| {
+                let mut rest = NoteXml::rest(third, name, &voice, staff);
+                rest.triplet(end);
+                rest
+            };
+            let rests = vec![rest(None), rest(Some("stop"))];
+            edit.note(at.measure, members.last().copied().ok_or(EditError::NoNote)?)?.after = rests;
+            let patches = edit.finish();
+            editor.apply(patches)
+        })
+    }
+
+    fn join_triplet(&mut self, at: NoteRef, tuplet: (u32, u32)) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let measure = edit.measure(at.measure)?;
+        if tuplet != (3, 2) {
+            return Err(EditError::NoTriplet);
+        }
+        // The group is full when its written notes make three equal parts.
+        let mut group: Vec<usize> = Vec::new();
+        let mut written = 0u64;
+        let voice = &measure.events.get(chosen.event).ok_or(EditError::NoNote)?.voice;
+        for (i, event) in measure.events.iter().enumerate().filter(|(_, e)| e.voice == *voice && !e.grace) {
+            if event.tuplet != Some(tuplet) {
+                (group, written) = (Vec::new(), 0);
+                continue;
+            }
+            let value = event.value.ok_or(EditError::NoTriplet)?;
+            let length = length_of(value, event.dots).ok_or(EditError::NoTriplet)?;
+            written += length.num() * (1024 / length.den().max(1));
+            group.push(i);
+            if written.is_multiple_of(3) && (written / 3).is_power_of_two() {
+                if group.contains(&chosen.event) {
+                    break;
+                }
+                (group, written) = (Vec::new(), 0);
+            }
+        }
+        let first = *group.first().ok_or(EditError::NoTriplet)?;
+        if written == 0 || !written.is_multiple_of(3) {
+            return Err(EditError::NoTriplet);
+        }
+        let all = slots(measure);
+        if all.iter().any(|s| s.event != first && group.contains(&s.event) && !s.rest) {
+            return Err(EditError::TripletInUse);
+        }
+        let (_, name, _) = *VALUES.iter().find(|v| v.2 == written / 3 * 2).ok_or(EditError::NoTriplet)?;
+        let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
+        let ticks = written / 3 * 2 * divisions / 256;
+        for slot in all.iter().filter(|s| group.contains(&s.event)) {
+            edit.unbeam(at.measure, slot.event)?;
+            let note = edit.note(at.measure, slot.index)?;
+            if slot.event == first {
+                note.set_length(ticks, name, 0);
+                note.untriplet();
+            } else {
+                note.remove();
+            }
+        }
+        let patches = edit.finish();
+        self.apply(patches)
+    }
+
     /// Runs several edits as one thing to take back; if one fails, none of them stays.
     fn grouped(&mut self, edits: impl FnOnce(&mut Self) -> Result<(), EditError>) -> Result<(), EditError> {
         let before = self.text.clone();
         let (undo, redo) = (self.undo.clone(), self.redo.clone());
         let done = edits(self);
         match &done {
+            // Nothing changed, so there is nothing to take back.
+            Ok(()) if self.text == before => (self.undo, self.redo) = (undo, redo),
             Ok(()) => {
+                self.redo.clear();
                 self.undo = undo;
                 self.undo.push(before);
                 if self.undo.len() > HISTORY {
