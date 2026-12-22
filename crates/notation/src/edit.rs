@@ -17,8 +17,24 @@ use crate::template::Instrument;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
 
-/// Edits that can be taken back.
-const HISTORY: usize = 100;
+/// Edits that can be taken back: a page of notes is hundreds of them.
+const HISTORY: usize = 1000;
+/// What their copies of the text may take together.
+const HISTORY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Forgets the oldest steps once there are too many or they take too much room.
+fn trim(history: &mut Vec<String>) {
+    let mut bytes: usize = history.iter().map(String::len).sum();
+    let mut gone = 0;
+    for text in history.iter().take(history.len().saturating_sub(1)) {
+        if history.len() - gone <= HISTORY && bytes <= HISTORY_BYTES {
+            break;
+        }
+        bytes -= text.len();
+        gone += 1;
+    }
+    history.drain(..gone);
+}
 
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
 /// in measure `measure` of part `part`.
@@ -487,9 +503,7 @@ impl Editor {
                 self.redo.clear();
                 self.undo = undo;
                 self.undo.push(before);
-                if self.undo.len() > HISTORY {
-                    self.undo.remove(0);
-                }
+                trim(&mut self.undo);
             }
             Err(_) => {
                 self.set_text(before)?;
@@ -797,9 +811,7 @@ impl Editor {
         }
         let replaced = self.set_text(text)?;
         self.undo.push(replaced);
-        if self.undo.len() > HISTORY {
-            self.undo.remove(0);
-        }
+        trim(&mut self.undo);
         self.redo.clear();
         Ok(())
     }
