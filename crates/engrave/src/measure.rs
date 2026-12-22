@@ -18,6 +18,19 @@ pub struct Spacing {
 
 const LEFT_PAD: f32 = 1.2;
 
+/// The sharps or flats of the first part before measure `index`.
+fn key_before(score: &Score, index: usize) -> i8 {
+    let measures = score.parts.first().map(|p| p.measures.as_slice()).unwrap_or_default();
+    let changes = measures.iter().take(index).rev().flat_map(|m| m.changes.iter().rev());
+    changes
+        .filter_map(|c| match c.kind {
+            ChangeKind::Key { fifths, .. } => Some(fifths),
+            _ => None,
+        })
+        .next()
+        .unwrap_or(0)
+}
+
 fn seconds_apart(a: Time, b: Time) -> f32 {
     b.checked_sub(a).map_or(0.0, |d| d.num() as f32 / d.den() as f32)
 }
@@ -70,6 +83,8 @@ pub fn space(score: &Score, index: usize) -> Spacing {
             .iter()
             .filter(|c| c.onset == Time::ZERO)
             .filter_map(|c| match c.kind {
+                // A change to no signs needs room for the naturals of the key it ends.
+                ChangeKind::Key { fifths: 0, .. } => Some(key_before(score, index).saturating_abs().clamp(1, 7)),
                 ChangeKind::Key { fifths, .. } => Some(fifths.saturating_abs().clamp(1, 7)),
                 _ => None,
             })

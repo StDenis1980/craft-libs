@@ -50,6 +50,18 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// Flat and sharp signs drawn with the music font: a text font without them would take the
+/// whole line into another font.
+fn signs(text: String, size: f32) -> String {
+    let (large, lift) = (size * 1.5, size * 0.25);
+    let mut out = text;
+    for (sign, code) in [('♭', "&#xE260;"), ('♯', "&#xE262;")] {
+        let drawn = format!(r#"<tspan class="m" font-size="{large:.2}" dy="-{lift:.2}">{code}</tspan><tspan dy="{lift:.2}">&#x200A;</tspan>"#);
+        out = out.replace(sign, &drawn);
+    }
+    out
+}
+
 /// Text with its superscript figures written as raised, smaller ordinary ones: not every text
 /// font has the superscript characters.
 fn raised(text: &str, size: f32) -> String {
@@ -101,7 +113,7 @@ fn write_item(out: &mut String, item: &Item) -> std::fmt::Result {
             };
             let weight = if *bold { "bold" } else { "normal" };
             let style = if *italic { "italic" } else { "normal" };
-            let text = raised(text, *size);
+            let text = signs(raised(text, *size), *size);
             writeln!(
                 out,
                 r#"<text x="{x:.2}" y="{y:.2}" font-size="{size}" text-anchor="{anchor}" font-weight="{weight}" font-style="{style}">{text}</text>"#

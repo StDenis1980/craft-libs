@@ -143,6 +143,14 @@ fn draw_key(fifths: i8, clef: Clef, x: f32, top: f32, out: &mut Vec<Item>) -> f3
     marks.len() as f32
 }
 
+fn draw_naturals(cancelled: i8, clef: Clef, x: f32, top: f32, out: &mut Vec<Item>) -> f32 {
+    let marks = key_positions(cancelled, clef);
+    for (i, (_, position)) in marks.iter().enumerate() {
+        out.push(Item::Glyph { x: x + i as f32 * 0.9, y: y_of(top, *position), code: '\u{E261}', scale: 1.0 });
+    }
+    marks.len() as f32 * 0.9
+}
+
 fn draw_number(n: u32, x: f32, y: f32, out: &mut Vec<Item>) {
     let text = n.min(999).to_string();
     for (i, d) in text.chars().filter_map(|c| c.to_digit(10)).enumerate() {
@@ -261,7 +269,12 @@ impl Layout<'_> {
             apply(state, &change.kind);
             match &change.kind {
                 ChangeKind::Key { fifths, .. } if slot.index > 0 && *fifths != before && slot.x > self.options.margin + self.indent + 0.1 => {
-                    lead_x += draw_key(*fifths, state.clef, lead_x, top, &mut sheet.items);
+                    lead_x += if *fifths == 0 {
+                        // Back to no signs: naturals say which ones stop.
+                        draw_naturals(before, state.clef, lead_x, top, &mut sheet.items)
+                    } else {
+                        draw_key(*fifths, state.clef, lead_x, top, &mut sheet.items)
+                    };
                 }
                 ChangeKind::Meter { beats, beat_type } if slot.index > 0 => {
                     draw_meter(beats, *beat_type, lead_x, top, &mut sheet.items);
