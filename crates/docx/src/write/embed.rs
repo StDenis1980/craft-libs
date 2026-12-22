@@ -107,7 +107,21 @@ impl<'d> EmbedWriter<'d> {
         let mut written = Vec::new();
         let Some(root) = crate::package::font_table_key(self.passthrough).map(str::to_string) else { return false };
         let Some(name) = self.copy_tree(&root, &mut HashMap::new(), &mut written) else { return false };
+        self.transitional_part(&name);
         rels.add(rt::FONT_TABLE, &relative(STORY_PART, &name), false);
+        true
+    }
+
+    /// Rewrite the kept part written as `name` from Strict to Transitional namespaces. Whether it
+    /// holds WordprocessingML markup (so its relationship type changes too).
+    fn transitional_part(&mut self, name: &str) -> bool {
+        let Some((_, bytes, ct, _)) = self.parts.iter_mut().find(|(n, ..)| n == name) else { return false };
+        if !ct.contains("wordprocessingml") {
+            return false;
+        }
+        if let Some(new) = xml::strict_to_transitional(bytes) {
+            *bytes = new;
+        }
         true
     }
 
@@ -234,6 +248,11 @@ impl<'d> EmbedWriter<'d> {
             }
             if let Some(name) = self.copy_tree(target, &mut memo, &mut written) {
                 let source_part = if owner == "P" { "" } else { STORY_PART };
+                // Web settings of a Strict file: written with the Transitional main document.
+                if rel_is(kind, "webSettings") && self.transitional_part(&name) {
+                    rels.add(&xml::transitional_rel_type(kind), &relative(source_part, &name), false);
+                    continue;
+                }
                 rels.add(kind, &relative(source_part, &name), false);
             }
         }
