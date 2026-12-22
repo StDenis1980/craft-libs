@@ -204,6 +204,26 @@ impl Editor {
         self.apply(edits)
     }
 
+    /// Writes a note of this letter: over a note, changes it; over a rest, puts a note there,
+    /// with `length` if there is room for it and the rest's own length if not. One undo step.
+    pub fn write(&mut self, at: NoteRef, step: Step, length: Option<(NoteValue, u8)>) -> Result<(), EditError> {
+        let rest = self.begin(at)?.slot(at)?.rest;
+        let lengthened = match length.filter(|_| rest) {
+            Some((value, dots)) => match self.set_length(at, value, dots) {
+                Ok(()) => true,
+                Err(EditError::NoRoom | EditError::Unwritable | EditError::FixedLength) => false,
+                Err(error) => return Err(error),
+            },
+            None => false,
+        };
+        let written = self.change_pitch(at, PitchChange::Letter(step));
+        if lengthened && written.is_ok() {
+            // The pitch and the length are one thing to take back.
+            self.undo.pop();
+        }
+        written
+    }
+
     /// Takes a note away: it becomes a rest, or leaves its chord. Ties to it are dropped.
     pub fn delete(&mut self, at: NoteRef) -> Result<(), EditError> {
         let mut edit = self.begin(at)?;

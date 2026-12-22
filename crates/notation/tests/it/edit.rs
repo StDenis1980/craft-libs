@@ -172,3 +172,12 @@ fn a_deleted_note_becomes_a_rest_and_a_chord_note_just_leaves() {
     tied.delete(at(1, 0)).unwrap();
     assert!(!text(&tied).contains("<tie"));
 }
+
+#[test]
+fn a_note_written_with_a_length_is_one_step_to_undo() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    editor.write(at(0, 3), Step::G, Some((NoteValue::Quarter, 0))).unwrap();
+    assert_eq!(rhythm(&editor, 0)[3], (4, 2, "G5".into()));
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+    assert_eq!(text(&editor), RHYTHM);
+}
