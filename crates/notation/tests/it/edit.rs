@@ -238,3 +238,48 @@ fn a_new_score_that_cannot_be_written_is_refused() {
     let score = craft_notation::NewScore { title: "", composer: "", parts: Vec::new(), fifths: 0, beats: 4, beat_type: 4, measures: 1 };
     assert!(craft_notation::new_score(&score).is_none());
 }
+
+fn blank(measures: u32) -> Editor {
+    let piano = &craft_notation::INSTRUMENTS[0];
+    let score =
+        craft_notation::NewScore { title: "t", composer: "", parts: vec![(piano, "Piano".into())], fifths: 1, beats: 2, beat_type: 4, measures };
+    Editor::open(craft_notation::new_score(&score).unwrap().into_bytes()).unwrap()
+}
+
+#[test]
+fn notes_are_stacked_into_a_chord_above_the_highest() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::D, Some((NoteValue::Quarter, 0))).unwrap();
+    let before = text(&editor);
+    let second = editor.add_to_chord(at(0, 0), Step::F).unwrap();
+    let third = editor.add_to_chord(second, Step::D).unwrap();
+    assert_eq!(third.note, 2);
+    let part = &editor.import().score.parts[0];
+    let pitches: Vec<_> = part.measures[0].events[0].notes.iter().filter_map(|n| n.pitch).map(|p| (p.step, p.alter, p.octave)).collect();
+    // F is sharp in this key, and the D goes above it.
+    assert_eq!(pitches, [(Step::D, 0.0, 5), (Step::F, 1.0, 5), (Step::D, 0.0, 6)]);
+    editor.undo().unwrap();
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), before, "one note, one step back");
+}
+
+#[test]
+fn a_tie_reaches_over_the_barline_and_can_be_taken_back() {
+    let mut editor = blank(2);
+    editor.write(at(0, 0), Step::F, None).unwrap();
+    let before = text(&editor);
+    // A half note fills its measure, so the tie writes it into the empty one after.
+    let end = editor.tie(at(0, 0)).unwrap();
+    assert_eq!(end, at(1, 0));
+    let note = |editor: &Editor, m: usize| editor.import().score.parts[0].measures[m].events[0].notes[0].clone();
+    assert!(note(&editor, 0).tie_start && note(&editor, 1).tie_stop);
+    assert_eq!(note(&editor, 0).pitch, note(&editor, 1).pitch);
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), before);
+    editor.redo().unwrap();
+    editor.tie(at(0, 0)).unwrap();
+    assert!(!note(&editor, 0).tie_start && !note(&editor, 1).tie_stop);
+    // Another pitch follows, so there is nothing to tie to.
+    editor.change_pitch(at(1, 0), PitchChange::Step(1)).unwrap();
+    assert!(editor.tie(at(0, 0)).is_err());
+}

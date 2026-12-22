@@ -201,6 +201,41 @@ impl NoteXml {
         self.children.iter().filter(shared).map(|c| (c.name.clone(), c.xml.clone())).collect()
     }
 
+    /// The same note again, to follow it as part of its chord.
+    pub fn chord_copy(&self) -> NoteXml {
+        let own = |c: &&Child| !matches!(c.name.as_str(), "chord" | "tie" | "accidental" | "beam" | "lyric" | "notations" | "notehead-text");
+        let mut note = NoteXml {
+            range: 0..0,
+            open: "<note>".into(),
+            children: self.children.iter().filter(own).map(|c| Child { lead: c.lead.clone(), name: c.name.clone(), xml: c.xml.clone() }).collect(),
+            tail: self.tail.clone(),
+            indent: self.indent.clone(),
+            removed: false,
+            changed: true,
+            after: Vec::new(),
+        };
+        note.set("chord", "<chord/>".into());
+        note
+    }
+
+    /// Adds the `start` or `stop` end of a tie, both as sound and as drawn.
+    pub fn tie(&mut self, end: &str) {
+        let rank = |name: &str| ORDER.iter().position(|n| *n == name).unwrap_or(ORDER.len());
+        let at = self.children.iter().position(|c| rank(&c.name) > rank("tie")).unwrap_or(self.children.len());
+        let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+        self.children.insert(at, Child { lead, name: "tie".into(), xml: format!("<tie type=\"{end}\"/>") });
+        let tied = format!("<tied type=\"{end}\"/>");
+        let open = self.children.iter_mut().find(|c| c.name == "notations" && c.xml.ends_with("</notations>"));
+        match open {
+            Some(notations) => {
+                let close = notations.xml.len() - "</notations>".len();
+                notations.xml.insert_str(close, &tied);
+                self.changed = true;
+            }
+            None => self.set("notations", format!("<notations>{tied}</notations>")),
+        }
+    }
+
     /// Becomes the first note of its chord.
     pub fn take_over(&mut self, carried: Vec<(String, String)>) {
         self.drop_all(&["chord"]);

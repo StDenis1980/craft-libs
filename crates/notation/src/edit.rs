@@ -35,6 +35,8 @@ pub enum PitchChange {
     Octave(i8),
     /// To this letter, in the octave nearest the note; on a rest, a new note near the one before it.
     Letter(Step),
+    /// To this letter in this octave, with the alteration the key and the measure give it.
+    To(Step, i8),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +67,8 @@ pub enum EditError {
     CannotAdd,
     #[error("only an empty last measure can be removed")]
     NotEmpty,
+    #[error("a tie needs the same note or a rest right after this one")]
+    NothingToTie,
 }
 
 pub struct Editor {
@@ -235,6 +239,120 @@ impl Editor {
             self.undo.pop();
         }
         written
+    }
+
+    /// Adds to the chord of the note at `at` the first note of this letter above its highest
+    /// one, and says where it is. On a rest, writes a note there. One undo step.
+    pub fn add_to_chord(&mut self, at: NoteRef, step: Step) -> Result<NoteRef, EditError> {
+        let edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        if chosen.rest {
+            return self.write(at, step, None).map(|()| at);
+        }
+        let chord: Vec<Slot> = slots(edit.measure(at.measure)?).into_iter().filter(|s| s.event == chosen.event).collect();
+        let height = |p: Pitch| i32::from(p.octave) * 7 + letter(p.step);
+        let top = chord.iter().filter_map(|s| s.pitch).max_by_key(|p| height(*p)).ok_or(EditError::Unpitched)?;
+        let octave = if letter(step) > letter(top.step) { top.octave } else { top.octave.saturating_add(1) };
+        if !(0..=9).contains(&octave) {
+            return Err(EditError::OutOfRange);
+        }
+        let last = chord.last().map(|s| s.index).ok_or(EditError::NoNote)?;
+        let new = NoteRef { note: last + 1, ..at };
+        self.grouped(|editor| {
+            // A second copy of the note joins the chord, then takes its own pitch.
+            let mut edit = editor.begin(at)?;
+            let copy = edit.note(at.measure, at.note)?.chord_copy();
+            edit.note(at.measure, last)?.after = vec![copy];
+            let patches = edit.finish();
+            editor.apply(patches)?;
+            editor.change_pitch(new, PitchChange::To(step, octave))
+        })?;
+        Ok(new)
+    }
+
+    /// Ties the note at `at` to the same pitch right after it in its voice, or takes that tie
+    /// away. Where a rest follows, the note is written there first, as long as this one if
+    /// there is room. Returns the note the tie goes to, or `at` if a tie was taken away.
+    pub fn tie(&mut self, at: NoteRef) -> Result<NoteRef, EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        if chosen.rest {
+            return Err(EditError::Rest);
+        }
+        if chosen.tie_start {
+            edit.cut_ties(at, false, true)?;
+            let patches = edit.finish();
+            self.apply(patches)?;
+            return Ok(at);
+        }
+        let pitch = chosen.pitch.ok_or(EditError::Unpitched)?;
+        let measure = edit.measure(at.measure)?;
+        let event = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        let length = event.value.map(|v| (v, event.dots));
+        let target = following(edit.part, at).ok_or(EditError::NothingToTie)?;
+        let next = edit.slot(target)?;
+        if !next.rest {
+            // The same note has to be among those that start next.
+            let found = slots(edit.measure(target.measure)?)
+                .into_iter()
+                .find(|s| s.event == next.event && s.pitch == Some(pitch))
+                .ok_or(EditError::NothingToTie)?;
+            let target = NoteRef { note: found.index, ..target };
+            edit.note(at.measure, at.note)?.tie("start");
+            edit.note(target.measure, target.note)?.tie("stop");
+            let patches = edit.finish();
+            self.apply(patches)?;
+            return Ok(target);
+        }
+        self.grouped(|editor| {
+            if let Some((value, dots)) = length {
+                match editor.set_length(target, value, dots) {
+                    Ok(()) | Err(EditError::NoRoom | EditError::Unwritable | EditError::FixedLength) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let mut edit = editor.begin(target)?;
+            let slot = edit.slot(target)?;
+            let measure = edit.measure(target.measure)?;
+            let event = measure.events.get(slot.event).ok_or(EditError::NoNote)?;
+            let written = match event.value {
+                Some(_) => None,
+                None => Some(written_as(event.duration).ok_or(EditError::Unwritable)?),
+            };
+            let note = edit.note(target.measure, target.note)?;
+            note.drop_all(&["rest"]);
+            note.set("pitch", pitch_xml(pitch));
+            if let Some((value, dots)) = written {
+                note.set("type", format!("<type>{}</type>", value_name(value)));
+                note.set_dots(dots);
+            }
+            note.tie("stop");
+            edit.note(at.measure, at.note)?.tie("start");
+            let patches = edit.finish();
+            editor.apply(patches)
+        })?;
+        Ok(target)
+    }
+
+    /// Runs several edits as one thing to take back; if one fails, none of them stays.
+    fn grouped(&mut self, edits: impl FnOnce(&mut Self) -> Result<(), EditError>) -> Result<(), EditError> {
+        let before = self.text.clone();
+        let (undo, redo) = (self.undo.clone(), self.redo.clone());
+        let done = edits(self);
+        match &done {
+            Ok(()) => {
+                self.undo = undo;
+                self.undo.push(before);
+                if self.undo.len() > HISTORY {
+                    self.undo.remove(0);
+                }
+            }
+            Err(_) => {
+                self.set_text(before)?;
+                (self.undo, self.redo) = (undo, redo);
+            }
+        }
+        done
     }
 
     /// Takes a note away: it becomes a rest, or leaves its chord. Ties to it are dropped.
@@ -777,6 +895,14 @@ fn changed(part: &Part, measure: usize, note: &Slot, old: Pitch, change: PitchCh
                 new.alter = context(part, measure, &notes, &pitches, note, new);
             }
         }
+        PitchChange::To(step, octave) => {
+            new = Pitch { step, alter: 0.0, octave };
+            if let Some(bar) = part.measures.get(measure) {
+                let notes = slots(bar);
+                let pitches = notes.iter().filter(|n| n.index != note.index).filter_map(|n| n.pitch.map(|p| (n.index, p))).collect();
+                new.alter = context(part, measure, &notes, &pitches, note, new);
+            }
+        }
         PitchChange::Step(by) => {
             let number = i32::from(old.octave) * 7 + letter(old.step) + i32::from(by);
             new.octave = i8::try_from(number.div_euclid(7)).map_err(|_| EditError::OutOfRange)?;
@@ -799,6 +925,22 @@ fn changed(part: &Part, measure: usize, note: &Slot, old: Pitch, change: PitchCh
         return Err(EditError::OutOfRange);
     }
     Ok(new)
+}
+
+/// The first `<note>` of what comes after `at` in its voice, here or in the next measure.
+fn following(part: &Part, at: NoteRef) -> Option<NoteRef> {
+    let measure = part.measures.get(at.measure)?;
+    let from = slots(measure).into_iter().find(|s| s.index == at.note)?;
+    let event = measure.events.get(from.event)?;
+    let in_line = |bar: &Measure, s: &Slot| s.staff == from.staff && !s.grace && bar.events.get(s.event).is_some_and(|e| e.voice == event.voice);
+    let later = slots(measure).into_iter().filter(|s| in_line(measure, s) && s.onset > from.onset).min_by_key(|s| (s.onset, s.index));
+    if let Some(found) = later {
+        return Some(NoteRef { note: found.index, ..at });
+    }
+    let next = at.measure.checked_add(1)?;
+    let bar = part.measures.get(next)?;
+    let found = slots(bar).into_iter().filter(|s| in_line(bar, s)).min_by_key(|s| (s.onset, s.index))?;
+    Some(NoteRef { part: at.part, measure: next, note: found.index })
 }
 
 /// The note and every note a tie joins to it.
