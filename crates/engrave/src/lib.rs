@@ -110,11 +110,11 @@ pub enum Item {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub items: Vec<Item>,
-    /// The noteheads drawn, so that a click or a selection can be matched to its note.
+    /// The noteheads and rests drawn, so that a click or a selection can be matched to its note.
     pub heads: Vec<Head>,
 }
 
-/// Where a note's head is: the middle of it, in the coordinates of the items.
+/// Where a note's head or a rest is: the middle of it, in the coordinates of the items.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Head {
     pub x: f32,

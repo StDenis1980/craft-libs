@@ -294,13 +294,22 @@ impl Layout<'_> {
             sheet.items.push(Item::Glyph { x, y: top + 1.0, code: glyph::rest(craft_notation::NoteValue::Whole), scale: 1.0 });
         }
         let staff = StaffNotes { top, xs, clefs, events, left: slot.x + slot.lead, width: slot.width - slot.lead };
-        let anchored = notes::draw(&staff, top + words, &mut sheet.items);
-        // Notes are counted through the whole measure, the other staves' included.
-        for &(note, x, y) in anchored.iter().flat_map(|a| &a.heads) {
-            let index = measure.events.iter().flat_map(|e| &e.notes).position(|n| std::ptr::eq(n, note));
-            if let Some(index) = index {
+        let mut rests = Vec::new();
+        let anchored = notes::draw(&staff, top + words, &mut sheet.items, &mut rests);
+        // `<note>` elements are counted through the whole measure, the other staves' included: a
+        // chord has one for each of its notes and a rest has one.
+        let mut index = 0;
+        for event in &measure.events {
+            let heads = anchored.iter().filter(|a| std::ptr::eq(a.event, event)).flat_map(|a| &a.heads);
+            for &(note, x, y) in heads {
+                if let Some(chord) = event.notes.iter().position(|n| std::ptr::eq(n, note)) {
+                    sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index + chord } });
+                }
+            }
+            for &(_, x, y) in rests.iter().filter(|r| std::ptr::eq(r.0, event)) {
                 sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index } });
             }
+            index += event.notes.len().max(1);
         }
         self.join_curves(&anchored, p, slot, carry, sheet);
     }

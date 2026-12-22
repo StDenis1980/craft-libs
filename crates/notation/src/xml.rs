@@ -1,0 +1,299 @@
+//! The `<note>` elements of a part, as pieces of the file's text that can be changed one by one.
+
+use std::ops::Range;
+
+use craft_xml::{Event, Options};
+
+/// The children of `<note>` in the order MusicXML requires.
+const ORDER: [&str; 25] = [
+    "grace",
+    "cue",
+    "chord",
+    "pitch",
+    "unpitched",
+    "rest",
+    "duration",
+    "tie",
+    "instrument",
+    "footnote",
+    "level",
+    "voice",
+    "type",
+    "dot",
+    "accidental",
+    "time-modification",
+    "stem",
+    "notehead",
+    "notehead-text",
+    "staff",
+    "beam",
+    "notations",
+    "lyric",
+    "play",
+    "listen",
+];
+
+struct Child {
+    /// What stands before the element: indentation and comments.
+    lead: String,
+    name: String,
+    xml: String,
+}
+
+pub(crate) struct NoteXml {
+    /// The element in the text it was read from; empty for a new one.
+    pub range: Range<usize>,
+    open: String,
+    children: Vec<Child>,
+    tail: String,
+    /// What starts the line the element is on.
+    indent: String,
+    removed: bool,
+    changed: bool,
+    /// New notes to write after this one.
+    pub after: Vec<NoteXml>,
+}
+
+impl NoteXml {
+    pub fn rest(ticks: u64, value: &str, voice: &str, staff: Option<u8>) -> Self {
+        let mut note = NoteXml {
+            range: 0..0,
+            open: "<note>".into(),
+            children: Vec::new(),
+            tail: String::new(),
+            indent: String::new(),
+            removed: false,
+            changed: true,
+            after: Vec::new(),
+        };
+        note.set("rest", "<rest/>".into());
+        note.set("duration", format!("<duration>{ticks}</duration>"));
+        note.set("voice", format!("<voice>{}</voice>", craft_xml::esc(voice)));
+        note.set("type", format!("<type>{value}</type>"));
+        if let Some(staff) = staff {
+            note.set("staff", format!("<staff>{staff}</staff>"));
+        }
+        note
+    }
+
+    fn render(&self) -> String {
+        let mut out = self.open.clone();
+        for child in &self.children {
+            out.push_str(&child.lead);
+            out.push_str(&child.xml);
+        }
+        out.push_str(&self.tail);
+        out.push_str("</note>");
+        out
+    }
+
+    /// The change to make to the text, if there is one.
+    pub fn patch(&self, text: &str) -> Option<(Range<usize>, String)> {
+        if !self.changed && self.after.is_empty() {
+            return None;
+        }
+        let mut out = if self.removed { String::new() } else { self.render() };
+        for (i, new) in self.after.iter().enumerate() {
+            if i > 0 || !self.removed {
+                out.push_str(&self.indent);
+            }
+            out.push_str(&new.render());
+        }
+        let mut range = self.range.clone();
+        if self.removed && self.after.is_empty() {
+            // Take the line's indentation with it.
+            if text.get(..range.start).is_some_and(|before| before.ends_with(&self.indent)) {
+                range.start -= self.indent.len();
+            }
+        }
+        Some((range, out))
+    }
+
+    pub fn remove(&mut self) {
+        self.removed = true;
+        self.changed = true;
+    }
+
+    /// Whether an element of this name is a child or inside one.
+    pub fn has(&self, name: &str) -> bool {
+        let tag = format!("<{name}");
+        self.children.iter().any(|c| c.xml.match_indices(&tag).any(|(at, _)| c.xml[at + tag.len()..].starts_with(['>', ' ', '/'])))
+    }
+
+    pub fn drop_all(&mut self, names: &[&str]) {
+        let before = self.children.len();
+        self.children.retain(|c| !names.contains(&c.name.as_str()));
+        self.changed |= self.children.len() != before;
+    }
+
+    /// Replaces the first child of this name, or adds one where MusicXML wants it.
+    pub fn set(&mut self, name: &str, xml: String) {
+        self.changed = true;
+        if let Some(child) = self.children.iter_mut().find(|c| c.name == name) {
+            child.xml = xml;
+            return;
+        }
+        let rank = |name: &str| ORDER.iter().position(|n| *n == name).unwrap_or(ORDER.len());
+        let at = self.children.iter().position(|c| rank(&c.name) > rank(name)).unwrap_or(self.children.len());
+        // It goes on a line of its own where its neighbours are on lines of their own.
+        let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+        self.children.insert(at, Child { lead, name: name.into(), xml });
+    }
+
+    pub fn set_dots(&mut self, dots: u8) {
+        self.drop_all(&["dot"]);
+        for _ in 0..dots {
+            let rank = ORDER.iter().position(|n| *n == "dot").unwrap_or(0);
+            let at = self.children.iter().position(|c| ORDER.iter().position(|n| *n == c.name).is_some_and(|r| r > rank));
+            let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+            self.children.insert(at.unwrap_or(self.children.len()), Child { lead, name: "dot".into(), xml: "<dot/>".into() });
+        }
+        self.changed = true;
+    }
+
+    pub fn set_length(&mut self, ticks: u64, value: &str, dots: u8) {
+        // A rest that filled its measure is an ordinary rest from now on.
+        if let Some(rest) = self.children.iter_mut().find(|c| c.name == "rest") {
+            rest.xml = rest.xml.replace(" measure=\"yes\"", "");
+        }
+        self.set("duration", format!("<duration>{ticks}</duration>"));
+        self.set("type", format!("<type>{value}</type>"));
+        self.set_dots(dots);
+    }
+
+    /// Drops the `start` or `stop` end of a tie, both as sound and as drawn.
+    pub fn untie(&mut self, end: &str) {
+        let marked = |xml: &str| xml.contains(&format!("type=\"{end}\"")) || xml.contains(&format!("type='{end}'"));
+        self.children.retain(|c| !(c.name == "tie" && marked(&c.xml)));
+        self.filter_notations(|name, xml| !(name == "tied" && marked(xml)));
+        self.changed = true;
+    }
+
+    fn filter_notations(&mut self, keep: impl Fn(&str, &str) -> bool) {
+        self.children.retain_mut(|c| {
+            if c.name != "notations" {
+                return true;
+            }
+            let Some(parts) = elements(&c.xml, 1) else { return true };
+            let mut any = false;
+            let mut out = c.xml.clone();
+            for (name, range) in parts.iter().rev() {
+                if keep(name, &c.xml[range.clone()]) {
+                    any = true;
+                } else {
+                    out.replace_range(range.clone(), "");
+                }
+            }
+            c.xml = out;
+            any
+        });
+    }
+
+    pub fn make_rest(&mut self) {
+        self.drop_all(&["pitch", "unpitched", "chord", "tie", "accidental", "stem", "notehead", "notehead-text", "beam", "lyric"]);
+        self.filter_notations(|name, _| matches!(name, "slur" | "tuplet" | "fermata"));
+        self.set("rest", "<rest/>".into());
+    }
+
+    /// What the first note of a chord holds for the whole chord.
+    pub fn carried(&self) -> Vec<(String, String)> {
+        let shared = |c: &&Child| matches!(c.name.as_str(), "beam" | "lyric" | "notations");
+        self.children.iter().filter(shared).map(|c| (c.name.clone(), c.xml.clone())).collect()
+    }
+
+    /// Becomes the first note of its chord.
+    pub fn take_over(&mut self, carried: Vec<(String, String)>) {
+        self.drop_all(&["chord"]);
+        for (name, xml) in carried {
+            if self.children.iter().any(|c| c.name == name) {
+                continue;
+            }
+            self.set(&name, xml);
+        }
+    }
+}
+
+/// The elements at `depth` below the start of `xml`, with where each sits.
+fn elements(xml: &str, depth: usize) -> Option<Vec<(String, Range<usize>)>> {
+    let mut events = Options::default().events(xml.as_bytes());
+    let mut open = 0;
+    let mut start = 0;
+    let mut found = Vec::new();
+    loop {
+        let event = events.next().ok()?;
+        let span = events.span();
+        match event {
+            None => return Some(found),
+            Some(Event::Start { .. }) => {
+                if open == depth {
+                    start = span.start;
+                }
+                open += 1;
+            }
+            Some(Event::End { name }) => {
+                open -= 1;
+                if open == depth {
+                    found.push((name, start..span.end));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// The notes of every measure of part `part`.
+pub(crate) fn scan(text: &str, part: usize) -> Option<Vec<Vec<NoteXml>>> {
+    let mut events = Options::default().events(text.as_bytes());
+    let mut open: Vec<String> = Vec::new();
+    let mut parts = 0usize;
+    let mut measures: Vec<Vec<NoteXml>> = Vec::new();
+    let mut start = 0;
+    loop {
+        let event = events.next().ok()?;
+        let span = events.span();
+        match event {
+            None => return Some(measures),
+            Some(Event::Start { name, .. }) => {
+                match (open.len(), name.as_str()) {
+                    (1, "part") => parts += 1,
+                    (2, "measure") if parts == part + 1 && open.last().is_some_and(|n| n == "part") => measures.push(Vec::new()),
+                    (3, "note") => start = span.start,
+                    _ => {}
+                }
+                open.push(name);
+            }
+            Some(Event::End { .. }) => {
+                let name = open.pop()?;
+                if open.len() == 3 && name == "note" && parts == part + 1 && open.last().is_some_and(|n| n == "measure") {
+                    measures.last_mut()?.push(read_note(text, start..span.end)?);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+fn read_note(text: &str, range: Range<usize>) -> Option<NoteXml> {
+    let whole = text.get(range.clone())?;
+    let parts = elements(whole, 1)?;
+    let head = whole.find('>')? + 1;
+    let close = whole.rfind("</")?;
+    let mut end = head;
+    let mut children = Vec::new();
+    for (name, at) in parts {
+        children.push(Child { lead: whole.get(end..at.start)?.into(), name, xml: whole.get(at.clone())?.into() });
+        end = at.end;
+    }
+    let before = text.get(..range.start)?;
+    let indent = before.rfind('\n').map(|at| &before[at..]).filter(|s| s.trim().is_empty()).unwrap_or_default();
+    Some(NoteXml {
+        open: whole.get(..head)?.into(),
+        tail: whole.get(end..close)?.into(),
+        indent: indent.strip_prefix('\n').map_or_else(String::new, |rest| format!("\n{rest}")),
+        children,
+        range,
+        removed: false,
+        changed: false,
+        after: Vec::new(),
+    })
+}

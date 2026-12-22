@@ -26,6 +26,7 @@ mod edit;
 mod model;
 mod musicxml;
 mod time;
+mod xml;
 
 pub use edit::{EditError, Editor, NoteRef, PitchChange};
 pub use model::*;

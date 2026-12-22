@@ -300,7 +300,8 @@ fn fills_bar(event: &Event, staff: &StaffNotes) -> bool {
     is_measure_rest(event) || (alone && event.onset == craft_notation::Time::ZERO && event.value == Some(NoteValue::Whole))
 }
 
-fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) {
+/// Draws a rest and returns its middle.
+fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     let full = fills_bar(p.event, staff);
     let whole = full || p.value == NoteValue::Whole;
     let value = if whole { NoteValue::Whole } else { p.value };
@@ -310,6 +311,7 @@ fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) {
     for d in 0..p.event.dots.min(3) {
         out.push(Item::Glyph { x: x + 1.6 + f32::from(d) * 0.6, y: y_of(staff.top, 5), code: glyph::DOT, scale: 1.0 });
     }
+    (x + 0.6, y_of(staff.top, 4))
 }
 
 fn heads<'a>(p: &Placed<'a>, top: f32, out: &mut Vec<Item>, drawn: &mut Vec<(&'a Note, f32, f32)>) -> Vec<(Pitch, Point)> {
@@ -464,7 +466,7 @@ fn lyrics(p: &Placed, baseline: f32, out: &mut Vec<Item>) {
 }
 
 /// Draws one staff's events and returns where curves can attach to them.
-pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>) -> Vec<Anchored<'a>> {
+pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>, rests: &mut Vec<(&'a Event, f32, f32)>) -> Vec<Anchored<'a>> {
     let mut placed = place(staff);
     let mut ends = BTreeMap::new();
     let beams = beam_groups(&placed);
@@ -478,7 +480,8 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         }
         lyrics(p, lyric_baseline, out);
         if p.positions.is_empty() {
-            rest(p, staff, out);
+            let (x, y) = rest(p, staff, out);
+            rests.push((p.event, x, y));
             articulations(p, staff.top, out);
             continue;
         }

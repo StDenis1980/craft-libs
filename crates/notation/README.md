@@ -15,8 +15,8 @@ This is a first, exploratory version: the model may still change.
 
 `Editor` changes a score by patching its own file, so what the model does not hold is not lost,
 and a file saved without edits is the file that was opened. It changes written pitch (by letter,
-semitone or octave), moves tied notes together, keeps the accidentals around a change right and
-can undo and redo.
+semitone or octave), moves tied notes together, keeps the accidentals around a change right,
+writes and deletes notes, changes their length keeping the measure full, and can undo and redo.
 
 ## What is kept
 

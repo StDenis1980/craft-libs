@@ -1,4 +1,4 @@
-use craft_notation::{Editor, NoteRef, PitchChange, Step, import_musicxml};
+use craft_notation::{Editor, NoteRef, NoteValue, PitchChange, Step, import_musicxml};
 
 /// G major: F# from the key, then a natural, a second F (natural by the first), and a tie over
 /// the barline.
@@ -66,24 +66,109 @@ fn an_edit_changes_only_the_pitch_and_the_accidental() {
 #[test]
 fn a_step_takes_the_key_and_a_semitone_prints_its_accidental() {
     let mut editor = Editor::open(SCORE.into()).unwrap();
-    editor.change_pitch(at(0, 1), PitchChange::Step(-1)).unwrap();
+    editor.change_pitch(at(0, 2), PitchChange::Step(-1)).unwrap();
     assert_eq!(notes(&editor)[1], (Step::E, 0.0, None));
-    editor.change_pitch(at(0, 1), PitchChange::Semitone(1)).unwrap();
+    editor.change_pitch(at(0, 2), PitchChange::Semitone(1)).unwrap();
     assert_eq!(notes(&editor)[1], (Step::E, 1.0, Some("sharp".into())));
-    editor.change_pitch(at(0, 1), PitchChange::Semitone(1)).unwrap();
+    editor.change_pitch(at(0, 2), PitchChange::Semitone(1)).unwrap();
     assert_eq!(notes(&editor)[1].2.as_deref(), Some("double-sharp"));
-    assert!(editor.change_pitch(at(0, 1), PitchChange::Semitone(1)).is_err());
+    assert!(editor.change_pitch(at(0, 2), PitchChange::Semitone(1)).is_err());
     assert!(editor.undo().unwrap() && editor.redo().unwrap());
     assert_eq!(notes(&editor)[1].1, 2.0);
 }
 
 #[test]
 fn tied_notes_move_together_from_either_end() {
-    for chosen in [at(0, 2), at(1, 0)] {
+    for chosen in [at(0, 3), at(1, 0)] {
         let mut editor = Editor::open(SCORE.into()).unwrap();
         editor.change_pitch(chosen, PitchChange::Step(1)).unwrap();
         let notes = notes(&editor);
         assert_eq!((notes[2].0, notes[3].0), (Step::B, Step::B));
         assert_eq!(notes[3].2, None);
     }
+}
+
+/// One voice: two beamed eighths, a quarter rest, a half rest; then a chord and a rest.
+const RHYTHM: &str = r#"<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1">
+    <attributes><divisions>2</divisions></attributes>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><beam number="1">begin</beam></note>
+    <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><beam number="1">end</beam></note>
+    <note><rest/><duration>2</duration><voice>1</voice><type>quarter</type></note>
+    <note><rest/><duration>4</duration><voice>1</voice><type>half</type></note>
+  </measure>
+  <measure number="2">
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>half</type><lyric><text>la</text></lyric></note>
+    <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>half</type></note>
+    <harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>
+    <note><rest/><duration>4</duration><voice>1</voice><type>half</type></note>
+  </measure>
+  <measure number="3">
+    <note><rest measure="yes"/><duration>8</duration><voice>1</voice></note>
+  </measure>
+</part></score-partwise>"#;
+
+/// The events of a measure: onset and length in eighths, and the letters sounding.
+fn rhythm(editor: &Editor, measure: usize) -> Vec<(u64, u64, String)> {
+    let eighths = |t: craft_notation::Time| t.num() * 8 / t.den();
+    let events = &editor.import().score.parts[0].measures[measure].events;
+    events
+        .iter()
+        .map(|e| {
+            let letters = e.notes.iter().filter_map(|n| n.pitch).map(|p| format!("{:?}{}", p.step, p.octave)).collect();
+            (eighths(e.onset), eighths(e.duration), letters)
+        })
+        .collect()
+}
+
+fn text(editor: &Editor) -> String {
+    String::from_utf8(editor.save().unwrap()).unwrap()
+}
+
+#[test]
+fn a_longer_note_takes_the_rests_after_it_and_a_shorter_one_leaves_rests() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    editor.set_length(at(0, 1), NoteValue::Half, 0).unwrap();
+    // It took the quarter rest and part of the half rest, and left the beam.
+    assert_eq!(rhythm(&editor, 0), [(0, 1, "C5".into()), (1, 4, "D5".into()), (5, 1, String::new()), (6, 2, String::new())]);
+    assert!(!text(&editor).contains("<beam"));
+    editor.set_length(at(0, 1), NoteValue::Eighth, 0).unwrap();
+    let lengths: Vec<u64> = rhythm(&editor, 0).iter().map(|e| e.1).collect();
+    assert_eq!(lengths.iter().sum::<u64>(), 8, "the measure stays full: {lengths:?}");
+    editor.set_length(at(0, 0), NoteValue::Quarter, 0).unwrap_err();
+}
+
+#[test]
+fn a_note_or_a_chord_symbol_in_the_way_stops_a_longer_note() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    assert!(editor.set_length(at(1, 0), NoteValue::Whole, 0).is_err(), "a chord symbol stands before the rest");
+    editor.set_length(at(1, 0), NoteValue::Quarter, 0).unwrap();
+    assert_eq!(rhythm(&editor, 1), [(0, 2, "C4E4".into()), (2, 2, String::new()), (4, 4, String::new())]);
+    assert!(text(&editor).contains("<root-step>C</root-step>"));
+}
+
+#[test]
+fn a_letter_on_a_rest_writes_a_note_near_the_one_before() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    editor.change_pitch(at(0, 2), PitchChange::Letter(Step::E)).unwrap();
+    assert_eq!(rhythm(&editor, 0)[2], (2, 2, "E5".into()));
+    editor.change_pitch(at(2, 0), PitchChange::Letter(Step::B)).unwrap();
+    assert_eq!(rhythm(&editor, 2), [(0, 8, "B3".into())]);
+    assert!(text(&editor).contains("<type>whole</type>") && !text(&editor).contains("measure=\"yes\""));
+}
+
+#[test]
+fn a_deleted_note_becomes_a_rest_and_a_chord_note_just_leaves() {
+    let mut editor = Editor::open(RHYTHM.into()).unwrap();
+    editor.delete(at(0, 0)).unwrap();
+    assert_eq!(rhythm(&editor, 0)[0], (0, 1, String::new()));
+    editor.delete(at(1, 0)).unwrap();
+    assert_eq!(rhythm(&editor, 1)[0], (0, 4, "E4".into()));
+    assert!(text(&editor).contains("<text>la</text>"), "the syllable stays with the chord");
+    editor.delete(at(1, 0)).unwrap();
+    assert_eq!(rhythm(&editor, 1)[0], (0, 4, String::new()));
+    let mut tied = Editor::open(SCORE.into()).unwrap();
+    tied.delete(at(1, 0)).unwrap();
+    assert!(!text(&tied).contains("<tie"));
 }
