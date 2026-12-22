@@ -16,7 +16,12 @@ mod glyph;
 mod measure;
 mod notes;
 mod page;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod svg;
+
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfError, PdfFonts, to_pdf};
 
 pub use svg::{SvgOptions, to_svg};
 

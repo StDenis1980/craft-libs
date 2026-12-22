@@ -1,6 +1,7 @@
 # craft-engrave
 
-Lays a [`craft-notation`](../notation) score out into pages, and writes them as SVG. No file access,
+Lays a [`craft-notation`](../notation) score out into pages, and writes them as SVG or, with the `pdf` feature,
+as one PDF. No file access,
 so the crate builds for wasm32. This is a first version: it is meant to make scores readable, not
 yet publication quality.
 
@@ -25,7 +26,13 @@ for (number, page) in craft_engrave::engrave(&score, &options)?.iter().enumerate
 The page size, system distance, system breaks, page breaks (unless the page would be left half
 empty), centred credits and the copyright notice. Full pages spread their systems to the foot.
 
+## PDF
+
+With `features = ["pdf"]`, `to_pdf(&pages, &options, PdfFonts { music, text })` writes the pages as
+vector pages in one file. The caller supplies the font bytes: the SMuFL font, and the text faces to
+embed (the first is used; add its bold and italic faces).
+
 ## Not yet
 
 Collision avoidance (close marks can overlap), the file's chord symbol style, cross-staff beams,
-octave lines, segno and coda signs, courtesy key signatures, PDF output.
+octave lines, segno and coda signs, courtesy key signatures.

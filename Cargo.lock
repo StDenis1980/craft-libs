@@ -2647,6 +2647,8 @@ name = "craft-engrave"
 version = "0.1.0"
 dependencies = [
  "craft-notation",
+ "craft-pdf 0.1.0",
+ "krilla",
  "thiserror 2.0.21",
 ]
 

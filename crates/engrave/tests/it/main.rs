@@ -1,4 +1,6 @@
 use craft_engrave::{Error, Item, Options, Page, SvgOptions, engrave, to_svg};
+#[cfg(feature = "pdf")]
+use craft_engrave::{PdfError, PdfFonts, to_pdf};
 use craft_notation::{Score, import_musicxml};
 
 fn score(measure: &str, measures: usize) -> Score {
@@ -86,6 +88,20 @@ fn the_files_line_and_page_breaks_are_kept() {
     assert_eq!(rows(&broken("system")), 2);
     assert_eq!(rows(&broken("page")), 2);
     assert_eq!(broken("page").len(), 1, "a page break is not kept on a nearly empty page");
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn a_pdf_has_the_pages_of_the_score_and_needs_its_fonts() {
+    const FACE: &[u8] = include_bytes!("../../../font-subset/tests/data/abeezee/ABeeZee-Regular.ttf");
+    let options = Options::default();
+    let pages = engrave(&score(&note("", "C", 1024, "whole"), 120), &options).unwrap();
+    let fonts = PdfFonts { music: FACE, text: &[FACE] };
+    let pdf = to_pdf(&pages, &options, fonts).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let count = format!("/Count {}", pages.len());
+    assert!(pdf.windows(count.len()).any(|w| w == count.as_bytes()), "{count}");
+    assert!(matches!(to_pdf(&pages, &options, PdfFonts { music: b"no font", text: &[FACE] }), Err(PdfError::Font("music"))));
 }
 
 /// Absurd but importable values are refused or drawn; they never panic or loop.

@@ -10,6 +10,14 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# `to_pdf`: the pages as one PDF, its symbols and text drawn from fonts the caller supplies.
+pdf = ["dep:craft-pdf", "dep:krilla"]
+
 [dependencies]
+craft-pdf = { workspace = true, optional = true, features = ["write-svg", "write-pdf"] }
+krilla = { workspace = true, optional = true }
 craft-notation.workspace = true
 thiserror.workspace = true
+
