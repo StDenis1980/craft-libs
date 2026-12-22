@@ -630,7 +630,8 @@ fn enter(edit: &mut Edit, at: NoteRef, rest: &Slot, step: Step) -> Result<(), Ed
                 .into_iter()
                 .filter(|s| s.staff == rest.staff && (m < at.measure || s.onset < rest.onset))
                 .filter_map(|s| s.pitch.map(|p| ((s.onset, s.index), p)))
-                .max_by_key(|(order, _)| *order)
+                // Of a chord, its first note: the one that was written, the others stacked on it.
+                .max_by_key(|((onset, index), _)| (*onset, std::cmp::Reverse(*index)))
                 .map(|(_, p)| p)
         })
         .unwrap_or_else(|| middle_of_clef(edit.part, at.measure, rest.staff, rest.onset));

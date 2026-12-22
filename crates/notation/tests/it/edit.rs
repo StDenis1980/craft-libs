@@ -261,6 +261,13 @@ fn notes_are_stacked_into_a_chord_above_the_highest() {
     editor.undo().unwrap();
     editor.undo().unwrap();
     assert_eq!(text(&editor), before, "one note, one step back");
+
+    // The next note follows the one the chord was built on, not its top.
+    editor.redo().unwrap();
+    editor.redo().unwrap();
+    editor.write(at(0, 3), Step::E, None).unwrap();
+    let part = &editor.import().score.parts[0];
+    assert_eq!(part.measures[0].events[1].notes[0].pitch.map(|p| p.octave), Some(5));
 }
 
 #[test]
