@@ -189,6 +189,16 @@ impl NoteXml {
         });
     }
 
+    /// Drops the `start` or `stop` end of the slur `number`.
+    pub fn unslur(&mut self, end: &str, number: u8) {
+        self.filter_notations(|name, xml| {
+            let has = |key: &str, value: &str| xml.contains(&format!("{key}=\"{value}\"")) || xml.contains(&format!("{key}='{value}'"));
+            let numbered = has("number", &number.to_string()) || (number == 1 && !xml.contains("number="));
+            !(name == "slur" && has("type", end) && numbered)
+        });
+        self.changed = true;
+    }
+
     pub fn make_rest(&mut self) {
         self.drop_all(&["pitch", "unpitched", "chord", "tie", "accidental", "stem", "notehead", "notehead-text", "beam", "lyric"]);
         self.filter_notations(|name, _| matches!(name, "slur" | "tuplet" | "fermata"));

@@ -132,3 +132,64 @@ fn an_instrument_joins_with_the_key_it_reads_and_leaves_again() {
     editor.undo().unwrap();
     assert_eq!(editor.import().score.parts.len(), 2);
 }
+
+#[test]
+fn keys_meters_dynamics_and_slurs_are_written_and_read_back() {
+    use craft_notation::{ChangeKind, DirectionKind, Editor, INSTRUMENTS, NewScore, NoteRef, Step, new_score};
+    let trumpet = INSTRUMENTS.iter().find(|i| i.id == "trumpet").unwrap();
+    let text = new_score(&NewScore {
+        title: "T",
+        composer: "",
+        parts: vec![(&INSTRUMENTS[0], "Piano".into()), (trumpet, "Trumpet".into())],
+        fifths: 0,
+        beats: 4,
+        beat_type: 4,
+        measures: 4,
+    })
+    .unwrap();
+    let mut editor = Editor::open(text.into_bytes()).unwrap();
+    let at = |measure, note| NoteRef { part: 0, measure, note };
+    for note in 0..3 {
+        editor.write(at(0, note), Step::F, Some((craft_notation::NoteValue::Quarter, 0))).unwrap();
+    }
+    let key = |editor: &Editor, part: usize, measure: usize| {
+        editor.import().score.parts[part].measures[measure].changes.iter().find_map(|c| match c.kind {
+            ChangeKind::Key { fifths, .. } => Some(fifths),
+            _ => None,
+        })
+    };
+    let pitch = |editor: &Editor| editor.import().score.parts[0].measures[0].events[0].notes[0].pitch.unwrap();
+    let before = pitch(&editor);
+    editor.set_key(0, 0, 2).unwrap();
+    assert_eq!((key(&editor, 0, 0), key(&editor, 1, 0)), (Some(2), Some(4)));
+    assert_eq!(pitch(&editor), before, "a new key leaves the notes where they sound");
+    let accidental = editor.import().score.parts[0].measures[0].events[0].notes[0].accidental.clone();
+    assert_eq!(accidental.as_deref(), Some("natural"), "F under two sharps needs a natural");
+
+    assert!(editor.set_meter(0, 3, 4).is_err(), "a measure with notes keeps its meter");
+    editor.set_meter(2, 3, 4).unwrap();
+    let held = |editor: &Editor, measure: usize| editor.import().score.parts[0].measures[measure].events[0].duration;
+    assert_eq!(held(&editor, 2), held(&editor, 3));
+    assert_ne!(held(&editor, 2), held(&editor, 1));
+
+    let marks = |editor: &Editor| {
+        let directions = &editor.import().score.parts[0].measures[0].directions;
+        directions.iter().filter_map(|d| if let DirectionKind::Dynamic(n) = &d.kind { Some(n.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    editor.set_dynamic(at(0, 1), Some("p")).unwrap();
+    editor.set_dynamic(at(0, 1), Some("f")).unwrap();
+    assert_eq!(marks(&editor), ["f"]);
+    editor.set_dynamic(at(0, 1), Some("f")).unwrap();
+    assert!(marks(&editor).is_empty());
+
+    let slurred = |editor: &Editor| {
+        let events = &editor.import().score.parts[0].measures[0].events;
+        events.iter().map(|e| e.slurs.len()).collect::<Vec<_>>()
+    };
+    editor.slur(at(0, 0)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [1, 1, 0]);
+    editor.slur(at(0, 0)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [1, 0, 1]);
+    editor.unslur(at(0, 1)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [0, 0, 0]);
+}

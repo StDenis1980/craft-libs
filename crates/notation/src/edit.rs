@@ -12,6 +12,7 @@ use craft_xml::Options;
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
+use crate::signs;
 use crate::template::Instrument;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
@@ -53,6 +54,10 @@ pub enum EditError {
     CannotAddPart,
     #[error("a score keeps at least one instrument")]
     OnlyPart,
+    #[error("the meter of a measure with notes cannot be changed")]
+    MeterNotes,
+    #[error("there is no note to slur to")]
+    NothingToSlur,
     #[error("there is no such note")]
     NoNote,
     #[error("an unpitched note has no pitch to change")]
@@ -653,6 +658,121 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Changes the key from a measure on. `fifths` (sharps, or flats when negative) is the key
+    /// as `part` reads it; every part gets the same key, transposed as it reads. Notes keep
+    /// their pitches, and accidentals are written or taken away to say so. One undo step.
+    pub fn set_key(&mut self, measure: usize, part: usize, fifths: i8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if !(-7..=7).contains(&fifths) {
+            return Err(EditError::OutOfRange);
+        }
+        self.grouped(|editor| {
+            let text = signs::set_key(&editor.text, measure, part, fifths).ok_or(EditError::NoNote)?;
+            editor.replace_all(text)?;
+            for p in 0..editor.import.score.parts.len() {
+                editor.respell(p, measure)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Writes the accidentals of a part again from a measure up to its next change of key.
+    fn respell(&mut self, part: usize, from: usize) -> Result<(), EditError> {
+        let count = self.import.score.parts.get(part).map_or(0, |p| p.measures.len());
+        let Some(first) = (from < count).then_some(NoteRef { part, measure: from, note: 0 }) else { return Ok(()) };
+        let mut edit = self.begin(first)?;
+        for m in from..count {
+            let measure = edit.measure(m)?;
+            if m > from && measure.changes.iter().any(|c| matches!(c.kind, ChangeKind::Key { .. })) {
+                break;
+            }
+            let all: HashMap<usize, Option<Pitch>> = slots(measure).iter().filter_map(|s| s.pitch.map(|p| (s.index, Some(p)))).collect();
+            edit.reaccidental(m, &all)?;
+        }
+        let edits = edit.finish();
+        if edits.is_empty() { Ok(()) } else { self.apply(edits) }
+    }
+
+    /// Changes the meter from a measure up to the next change of meter; only measures without
+    /// notes can take it.
+    pub fn set_meter(&mut self, measure: usize, beats: u8, beat_type: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = signs::set_meter(&self.text, measure, beats, beat_type).map_err(|e| match e {
+            signs::MeterError::Notes => EditError::MeterNotes,
+            signs::MeterError::Unwritable => EditError::Unwritable,
+        })?;
+        self.replace_all(text)
+    }
+
+    /// Puts a dynamic (`pp` to `ff`) under the note; `None`, or the mark that is there
+    /// already, takes it away.
+    pub fn set_dynamic(&mut self, at: NoteRef, mark: Option<&str>) -> Result<(), EditError> {
+        if mark.is_some_and(|m| !signs::DYNAMICS.contains(&m)) {
+            return Err(EditError::Unwritable);
+        }
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        // A mark goes before the first note of a chord.
+        let first = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
+        let start = edit.note(at.measure, first)?.range.start;
+        let text = signs::set_dynamic(&self.text, start, chosen.staff, mark).ok_or(EditError::NoNote)?;
+        if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Slurs the note to the next one of its voice. On a note that already starts or ends a
+    /// slur, stretches that slur one note further. One undo step.
+    pub fn slur(&mut self, at: NoteRef) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NothingToSlur)?;
+        let slurs = slurs_of(&line);
+        let next_after = |from: usize| line.iter().enumerate().skip(from + 1).find(|(_, n)| !n.rest).map(|(i, _)| i);
+        let stretched = slurs.iter().find(|s| s.0 == here).or_else(|| slurs.iter().find(|s| s.1 == here));
+        match stretched {
+            Some(&(_, end, number)) => {
+                let further = next_after(end).ok_or(EditError::NothingToSlur)?;
+                let (old, new) = (line.get(end).ok_or(EditError::NoNote)?, line.get(further).ok_or(EditError::NoNote)?);
+                edit.note(old.measure, old.index)?.unslur("stop", number);
+                edit.note(new.measure, new.index)?.notate(format!("<slur type=\"stop\" number=\"{number}\"/>"));
+            }
+            None => {
+                let start = line.get(here).filter(|n| !n.rest).ok_or(EditError::Rest)?;
+                let further = next_after(here).ok_or(EditError::NothingToSlur)?;
+                let end = line.get(further).ok_or(EditError::NoNote)?;
+                // Slurs that overlap need numbers of their own.
+                let taken: Vec<u8> = slurs.iter().filter(|s| s.0 <= further && s.1 >= here).map(|s| s.2).collect();
+                let number = (1..=6).find(|n| !taken.contains(n)).ok_or(EditError::NothingToSlur)?;
+                edit.note(start.measure, start.index)?.notate(format!("<slur type=\"start\" number=\"{number}\"/>"));
+                edit.note(end.measure, end.index)?.notate(format!("<slur type=\"stop\" number=\"{number}\"/>"));
+            }
+        }
+        let edits = edit.finish();
+        self.apply(edits)
+    }
+
+    /// Takes away the slurs that pass over or end at the note.
+    pub fn unslur(&mut self, at: NoteRef) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NothingToSlur)?;
+        let over: Vec<(usize, usize, u8)> = slurs_of(&line).into_iter().filter(|s| (s.0..=s.1).contains(&here)).collect();
+        if over.is_empty() {
+            return Err(EditError::NothingToSlur);
+        }
+        for (start, end, number) in over {
+            for (i, side) in [(start, "start"), (end, "stop")] {
+                let n = line.get(i).ok_or(EditError::NoNote)?;
+                edit.note(n.measure, n.index)?.unslur(side, number);
+            }
+        }
+        let edits = edit.finish();
+        self.apply(edits)
+    }
+
     fn replace_all(&mut self, text: String) -> Result<(), EditError> {
         self.apply(vec![(0..self.text.len(), text)])
     }
@@ -751,6 +871,63 @@ impl<'a> Edit<'a> {
     fn finish(self) -> Vec<(Range<usize>, String)> {
         self.notes.into_iter().flatten().filter_map(|note| note.patch(self.text)).collect()
     }
+}
+
+/// One note or rest of a voice, in playing order.
+struct Sung {
+    measure: usize,
+    /// The first `<note>` of its event, and how many notes the event has.
+    index: usize,
+    count: usize,
+    rest: bool,
+    slurs: Vec<(u8, bool)>,
+}
+
+impl Sung {
+    fn events_note(&self, at: NoteRef) -> bool {
+        self.measure == at.measure && (self.index..self.index + self.count.max(1)).contains(&at.note)
+    }
+}
+
+/// The voice the note at `at` is in, grace notes left out.
+fn voice_line(part: &Part, at: NoteRef) -> Result<Vec<Sung>, EditError> {
+    let measure = part.measures.get(at.measure).ok_or(EditError::NoNote)?;
+    let chosen = slots(measure).into_iter().find(|s| s.index == at.note).ok_or(EditError::NoNote)?;
+    let event = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+    let (voice, staff) = (event.voice.clone(), event.staff);
+    let mut line = Vec::new();
+    for (m, measure) in part.measures.iter().enumerate() {
+        let mut index = 0;
+        let mut found = Vec::new();
+        for event in &measure.events {
+            if event.voice == voice && event.staff == staff && !event.grace {
+                let slurs = event.slurs.iter().filter(|s| s.kind != "continue").map(|s| (s.number, s.kind == "start")).collect();
+                found.push((event.onset, Sung { measure: m, index, count: event.notes.len(), rest: event.notes.is_empty(), slurs }));
+            }
+            index += event.notes.len().max(1);
+        }
+        found.sort_by_key(|f| f.0);
+        line.extend(found.into_iter().map(|f| f.1));
+    }
+    Ok(line)
+}
+
+/// The slurs of a voice as (first, last, number) places in it.
+fn slurs_of(line: &[Sung]) -> Vec<(usize, usize, u8)> {
+    let mut open: HashMap<u8, usize> = HashMap::new();
+    let mut slurs = Vec::new();
+    for (i, note) in line.iter().enumerate() {
+        // An end comes before a start on the same note.
+        for &(number, _) in note.slurs.iter().filter(|s| !s.1) {
+            if let Some(start) = open.remove(&number) {
+                slurs.push((start, i, number));
+            }
+        }
+        for &(number, _) in note.slurs.iter().filter(|s| s.1) {
+            open.insert(number, i);
+        }
+    }
+    slurs
 }
 
 /// The events one primary beam joins, `event` among them.
