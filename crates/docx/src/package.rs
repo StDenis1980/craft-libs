@@ -205,7 +205,12 @@ impl EmbeddedManifest {
 
 /// Does relationship type `t` end with `suffix` (ignoring the transitional/strict prefix)?
 pub fn rel_is(t: &str, full: &str) -> bool {
-    let tail = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    // Strict names the document properties parts in camel case.
+    let tail = |s: &str| match s.rsplit('/').next().unwrap_or(s) {
+        "extendedProperties" => "extended-properties".to_string(),
+        "customProperties" => "custom-properties".to_string(),
+        t => t.to_string(),
+    };
     t == full || tail(t) == tail(full)
 }
 

@@ -320,6 +320,8 @@ fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Res
         Some(orig) => settings_merge::merge(orig, &generated).unwrap_or(generated),
         None => generated,
     };
+    // The kept settings of a Strict file go with the Transitional main document.
+    let settings = crate::xml::strict_to_transitional(&settings).unwrap_or(settings);
     if mail_merge.is_some() {
         settings_rels = mail_merge::source_relationships(&settings, settings_rels)?;
     }

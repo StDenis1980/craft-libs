@@ -48,6 +48,7 @@ mod section_text_direction;
 mod section_valign;
 mod settings_merge;
 mod strict_drawings;
+mod strict_kept_parts;
 mod table_markers;
 mod table_style_indent;
 mod text_alignment;
