@@ -3572,6 +3572,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-notation"
+version = "0.1.0"
+dependencies = [
+ "craft-score",
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-odf"
 version = "0.1.0"
 dependencies = [
