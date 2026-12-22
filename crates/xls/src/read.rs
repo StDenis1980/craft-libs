@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range, Row, Sheet, Value,
-    View, Visibility, Workbook,
+    CalcMode, Cell, CellRef, ClientAnchor, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range, Row,
+    Sheet, Value, View, Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
-use crate::{Error, Limits, Read, Warning, cond, drawing, notes, styles};
+use crate::{Error, Limits, Read, Warning, chart, cond, drawing, notes, styles};
 
 const MAX_STRINGS: usize = 4_000_000;
 pub(crate) const MAX_SHEETS: usize = 4096;
@@ -503,6 +503,10 @@ struct SheetState<'g> {
     palette: [u32; 64],
     /// The sheet's MsoDrawing records, joined (shapes may run across them).
     drawing: Vec<u8>,
+    /// The object type of each Obj record, in order, and the charts read: (index in that order, reader).
+    obj_types: Vec<u16>,
+    open_chart: Option<(usize, chart::Reader)>,
+    charts: Vec<(usize, chart::Reader)>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
 }
@@ -664,6 +668,9 @@ fn worksheet<'g>(
         cf: None,
         palette: g.styles.color_table(),
         drawing: vec![],
+        obj_types: vec![],
+        open_chart: None,
+        charts: vec![],
         filtered: false,
     };
     let mut depth = 1usize;
@@ -671,8 +678,15 @@ fn worksheet<'g>(
         budget.record()?;
         match rec.id {
             BOF => {
-                // An embedded chart's substream.
+                // An embedded chart's substream: it belongs to the last chart object.
                 depth += 1;
+                if depth == 2
+                    && st.charts.len() < chart::MAX_CHARTS
+                    && let Some(i) = st.obj_types.iter().rposition(|&t| t == 5)
+                    && !st.charts.iter().any(|(j, _)| *j == i)
+                {
+                    st.open_chart = Some((i, chart::Reader::default()));
+                }
                 continue;
             }
             EOF => {
@@ -680,9 +694,19 @@ fn worksheet<'g>(
                 if depth == 0 {
                     break;
                 }
+                if depth == 1
+                    && let Some(open) = st.open_chart.take()
+                {
+                    st.charts.push(open);
+                }
                 continue;
             }
-            _ if depth > 1 => continue,
+            _ if depth > 1 => {
+                if let Some((_, reader)) = st.open_chart.as_mut() {
+                    reader.record(&rec, &g.links)?;
+                }
+                continue;
+            }
             WSBOOL if rec.parts.first().and_then(|p| p.first()).is_some_and(|b| b & WSBOOL_DIALOG != 0) => return Ok(None),
             _ => {}
         }
@@ -699,6 +723,22 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     let pending = std::mem::take(&mut st.pending);
     resolve_pending(&mut st, budget, &arrays, &shared, &pending);
     blank_array_followers(&mut st, &pending);
+    // Charts take the anchor of the shape of their Obj record: the drawing's anchored shapes and
+    // the Obj records come in the same order.
+    let anchors = drawing::anchors(&st.drawing);
+    let mut dropped_charts = false;
+    for (i, reader) in std::mem::take(&mut st.charts) {
+        match (anchors.get(i).copied().filter(|_| anchors.len() == st.obj_types.len()), reader.finish(ClientAnchor::default())) {
+            (Some(anchor), Some(mut chart)) => {
+                chart.anchor = anchor;
+                st.sheet.charts.push(chart);
+            }
+            _ => dropped_charts = true,
+        }
+    }
+    if dropped_charts {
+        report.warn(Warning::Charts);
+    }
     let mut skipped_pictures = false;
     for shape in drawing::picture_shapes(&std::mem::take(&mut st.drawing)) {
         let blip = usize::try_from(shape.pib).ok().and_then(|i| i.checked_sub(1)).and_then(|i| st.g.blips.get(i)).cloned().flatten();
@@ -886,7 +926,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 right_to_left: on(0x0040),
             });
         }
-        0x005D | 0x01B6 | 0x001C | 0x00EC => match object_record(rec, &mut c, st, budget, report) {
+        0x005D | 0x01B6 | 0x001C | 0x00EC => match object_record(rec, &mut c, st, budget) {
             Err(Error::Invalid(_)) => {
                 if rec.id == 0x005D {
                     st.note_object = None;
@@ -947,7 +987,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
 
 /// The drawing-layer records of a sheet: comment objects (Obj, TxO, Note) and the drawing
 /// stream (MsoDrawing) that places pictures.
-fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Budget, report: &mut Report) -> Result<(), Error> {
+fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Budget) -> Result<(), Error> {
     match rec.id {
         // Obj: FtCmo first (ft 0x15, cb, object type, id).
         0x005D => {
@@ -955,10 +995,10 @@ fn object_record(rec: &Record<'_>, c: &mut Cursor<'_, '_>, st: &mut SheetState<'
             c.u16()?;
             let ot = c.u16()?;
             let id = c.u16()?;
-            st.note_object = (ft == 0x15 && ot == notes::OT_NOTE).then_some(id);
-            if ft == 0x15 && ot == 5 {
-                report.warn(Warning::Charts);
+            if st.obj_types.len() < 65_536 {
+                st.obj_types.push(if ft == 0x15 { ot } else { 0 });
             }
+            st.note_object = (ft == 0x15 && ot == notes::OT_NOTE).then_some(id);
         }
         // TxO: the text of the comment object just described.
         0x01B6 => {

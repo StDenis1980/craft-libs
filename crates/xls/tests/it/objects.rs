@@ -318,3 +318,78 @@ fn damaged_or_unknown_hyperlinks_are_skipped_with_a_warning() {
     assert_eq!(wb.sheets[0].hyperlinks.len(), 1);
     assert!(report.warnings.iter().any(|w| w.contains("hyperlinks")));
 }
+
+/// An AI record ([MS-XLS] 2.4.1) whose data is one 3-D area on the first sheet: link id (0 name,
+/// 1 values, 2 categories, 3 bubble sizes), first and last row and column.
+fn ai(id: u8, rows: [u16; 2], cols: [u16; 2]) -> Vec<u8> {
+    let area = cat(&[&[0x3B], &0u16.to_le_bytes(), &u16s(&[rows[0], rows[1], cols[0], cols[1]])]);
+    rec(0x1051, &cat(&[&[id, 2], &[0, 0, 0, 0], &(area.len() as u16).to_le_bytes(), &area]))
+}
+
+fn chart_obj() -> Vec<u8> {
+    rec(0x005D, &cat(&[&u16s(&[0x15, 0x12, 0x05, 1, 0x6011]), &[0; 12], &u16s(&[0, 0])]))
+}
+
+/// A chart substream: Bar record, two series, a legend and a title in a TEXT block.
+fn chart_substream() -> Vec<u8> {
+    let begin = rec(0x1033, &[]);
+    let end = rec(0x1034, &[]);
+    let series = |name: u16, col: u16| {
+        cat(&[
+            &rec(0x1003, &u16s(&[1, 1, 4, 4, 0, 0])),
+            &begin,
+            &ai(0, [0, 0], [name, name]),
+            &ai(1, [1, 4], [col, col]),
+            &ai(2, [1, 4], [0, 0]),
+            &end,
+        ])
+    };
+    cat(&[
+        &bof(0x0020),
+        &rec(0x1002, &[0; 16]),
+        &begin,
+        &rec(0x1025, &[0; 32]),
+        &begin,
+        &rec(0x100D, &cat(&[&u16s(&[0xFFFF]), &[5, 0], b"Sales"])),
+        &rec(0x1027, &u16s(&[1, 0, 0])),
+        &end,
+        &series(1, 1),
+        &series(2, 2),
+        &rec(0x1014, &[0; 20]),
+        &begin,
+        &rec(0x1017, &u16s(&[0, 150, 0x0002])),
+        &end,
+        &rec(0x1015, &[0; 20]),
+        &end,
+        &eof(),
+    ])
+}
+
+#[test]
+fn reads_charts_with_their_series_kind_title_and_place() {
+    let globals = cat(&[&rec(0x01AE, &u16s(&[1, 0x0401])), &rec(0x0017, &cat(&[&u16s(&[1]), &u16s(&[0, 0, 0])]))]);
+    let dg = od(0x000F, 0xF002, &od(0x000F, 0xF003, &shape(0, [2, 0, 6, 0, 9, 0, 20, 0])));
+    let sheet = cat(&[&rec(0x00EC, &dg), &chart_obj(), &chart_substream()]);
+    let (wb, report) = book(&globals, &sheet);
+    let charts = &wb.sheets[0].charts;
+    assert_eq!(charts.len(), 1, "{:?}", report.warnings);
+    let chart = &charts[0];
+    assert_eq!(chart.kind, craft_xls::ChartKind::Bar { horizontal: false, stacked: true, percent: false });
+    assert_eq!(chart.anchor, ClientAnchor { col1: 2, dx1: 0, row1: 6, dy1: 0, col2: 9, dx2: 0, row2: 20, dy2: 0 });
+    assert_eq!(chart.title.as_deref(), Some("Sales"));
+    assert!(chart.legend);
+    assert_eq!(chart.series.len(), 2);
+    assert_eq!(chart.series[0].values.as_deref(), Some("Sheet1!$B$2:$B$5"));
+    assert_eq!(chart.series[1].values.as_deref(), Some("Sheet1!$C$2:$C$5"));
+    assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$A$2:$A$5"));
+    assert_eq!(chart.series[0].name_ref.as_deref(), Some("Sheet1!$B$1:$B$1"));
+    assert!(!report.warnings.iter().any(|w| w.contains("charts")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_chart_with_no_series_or_no_place_is_skipped_with_a_warning() {
+    // No drawing, so the chart object has no shape to take its place from.
+    let (wb, report) = book(&[], &cat(&[&chart_obj(), &chart_substream()]));
+    assert!(wb.sheets[0].charts.is_empty());
+    assert!(report.warnings.iter().any(|w| w.contains("charts could not be read")), "{:?}", report.warnings);
+}

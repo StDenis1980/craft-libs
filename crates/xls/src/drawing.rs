@@ -199,6 +199,44 @@ pub(crate) fn picture_shapes(dg: &[u8]) -> Vec<PictureShape> {
     out
 }
 
+/// The client anchors of every shape that has one, in drawing order: each is the shape of the
+/// sheet's next Obj record.
+pub(crate) fn anchors(dg: &[u8]) -> Vec<ClientAnchor> {
+    let mut out = Vec::new();
+    collect_anchors(dg, 0, &mut out);
+    out
+}
+
+fn collect_anchors(b: &[u8], depth: usize, out: &mut Vec<ClientAnchor>) {
+    if depth > MAX_DEPTH || out.len() >= 65_536 {
+        return;
+    }
+    for (vi, ty, body) in children(b) {
+        if ty == 0xF004 {
+            if let Some(a) = shape_anchor(body) {
+                out.push(a);
+            }
+        } else if vi & 0x0F == 0x0F {
+            collect_anchors(body, depth + 1, out);
+        }
+    }
+}
+
+fn shape_anchor(sp: &[u8]) -> Option<ClientAnchor> {
+    for (_, ty, body) in children(sp) {
+        if ty == 0xF010 {
+            let mut v = [0u16; 8];
+            for (i, slot) in v.iter_mut().enumerate() {
+                let at = 2 + i * 2;
+                *slot = u16::from_le_bytes([*body.get(at)?, *body.get(at + 1)?]);
+            }
+            let [col1, dx1, row1, dy1, col2, dx2, row2, dy2] = v;
+            return Some(ClientAnchor { col1, dx1, row1, dy1, col2, dx2, row2, dy2 });
+        }
+    }
+    None
+}
+
 fn walk(b: &[u8], depth: usize, out: &mut Vec<PictureShape>) {
     if depth > MAX_DEPTH {
         return;
