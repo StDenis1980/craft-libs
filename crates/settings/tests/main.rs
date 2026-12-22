@@ -2,6 +2,8 @@
 
 // These use `tempfile`, the file system and `MemoryFiles`, none of which a browser build has.
 #[cfg(not(target_arch = "wasm32"))]
+mod bundle;
+#[cfg(not(target_arch = "wasm32"))]
 mod common;
 #[cfg(not(target_arch = "wasm32"))]
 mod merge;
