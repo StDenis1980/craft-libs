@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
 use crate::model::{
-    CalcMode, Cell, CellRef, ClientAnchor, Color, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Hyperlink, Note, Picture, Range,
-    Row, Shape, ShapeKind, Sheet, Value, View, Visibility, Workbook,
+    CalcMode, Cell, CellRef, ClientAnchor, Color, Column, ConditionRule, ConditionalFormat, DefinedName, Formula, Freeze, Hyperlink, Note, Picture,
+    Range, Row, Shape, ShapeKind, Sheet, Value, View, Visibility, Workbook,
 };
 use crate::records::{Cursor, Record, Records};
 use crate::{Error, Limits, Read, Warning, chart, cond, drawing, notes, styles};
@@ -511,6 +511,9 @@ struct SheetState<'g> {
     charts: Vec<(usize, chart::Reader)>,
     /// The sheet has an AutoFilterInfo record: its filter is on.
     filtered: bool,
+    /// Window2's flags and the Pane record's column and row counts, joined in `finish_sheet`.
+    window_flags: Option<u16>,
+    pane: Option<(u16, u16)>,
 }
 
 impl SheetState<'_> {
@@ -675,6 +678,8 @@ fn worksheet<'g>(
         open_chart: None,
         charts: vec![],
         filtered: false,
+        window_flags: None,
+        pane: None,
     };
     let mut depth = 1usize;
     while let Some(rec) = recs.next_record()? {
@@ -725,6 +730,13 @@ fn finish_sheet(mut st: SheetState<'_>, budget: &mut Budget, report: &mut Report
     let (arrays, shared) = (std::mem::take(&mut st.arrays), std::mem::take(&mut st.shared));
     let pending = std::mem::take(&mut st.pending);
     resolve_pending(&mut st, budget, &arrays, &shared, &pending);
+    // fFrozen (0x0008): the pane's x and y are column and row counts, else twips of a plain split.
+    if let (Some(flags), Some((columns, rows))) = (st.window_flags, st.pane)
+        && flags & 0x0008 != 0
+        && (columns > 0 || rows > 0)
+    {
+        st.sheet.freeze = Some(Freeze { rows: u32::from(rows), columns: u32::from(columns) });
+    }
     blank_array_followers(&mut st, &pending);
     // Charts take the anchor of the shape of their Obj record: the drawing's anchored shapes and
     // the Obj records come in the same order.
@@ -986,6 +998,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
         0x023E => {
             let flags = if c.remaining() >= WINDOW2_MIN_LEN { c.u16().ok() } else { None };
             let Some(flags) = flags else { return Ok(()) };
+            st.window_flags = Some(flags);
             let on = |bit: u16| flags & bit != 0;
             st.sheet.view = Some(View {
                 show_formulas: on(0x0001),
@@ -1005,6 +1018,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             r => r?,
         },
         0x009B => st.sheet.filter_mode = true,
+        // Pane: the column and row counts of a frozen split.
+        0x0041 => st.pane = c.u16().ok().zip(c.u16().ok()),
         0x009D => st.filtered = true,
         0x01B0 => match cond::condfmt(&mut c) {
             Ok(cf) => st.cf = Some(cf),
