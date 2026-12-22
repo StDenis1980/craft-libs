@@ -23,8 +23,10 @@ const MAX_MEASURE_WHOLES: u64 = 4096;
 pub enum Error {
     #[error(transparent)]
     Xml(#[from] craft_xml::Error),
-    #[error("compressed MusicXML (.mxl) is not supported yet")]
-    Compressed,
+    #[error(transparent)]
+    Archive(#[from] craft_zip::Error),
+    #[error("the .mxl archive names no score in META-INF/container.xml")]
+    NoScore,
     #[error("not a partwise MusicXML score: the root element is `{0}`")]
     NotPartwise(String),
     #[error("part {part}, measure {measure}: {what}")]
@@ -479,13 +481,31 @@ fn page_setup(root: &El) -> Option<PageSetup> {
     Some(PageSetup { space_mm, width: spaces(page, "page-width")?, height: spaces(page, "page-height")?, margin, system_distance })
 }
 
-/// Reads an uncompressed `score-partwise` MusicXML document.
+/// The most an `.mxl` archive may hold, and the most its score may expand to.
+const MXL_LIMITS: craft_zip::Limits = craft_zip::Limits { max_entries: 1024, max_total_bytes: 96 << 20 };
+const MAX_SCORE_BYTES: u64 = 64 << 20;
+
+/// The score inside an `.mxl` archive: the first root file its container lists.
+fn unpack(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut archive = craft_zip::Archive::open(bytes, MXL_LIMITS)?;
+    let container = archive.read("META-INF/container.xml", 1 << 20)?.ok_or(Error::NoScore)?;
+    let container = Options::default().parse(&container)?;
+    let path =
+        container.child("rootfiles").and_then(|files| files.child("rootfile")).and_then(|file| file.attr("full-path")).ok_or(Error::NoScore)?;
+    archive.read(path, MAX_SCORE_BYTES)?.ok_or(Error::NoScore)
+}
+
+/// Reads a `score-partwise` MusicXML document, plain (`.musicxml`) or compressed (`.mxl`).
 ///
 /// A file whose tags do not close (a cut-off download) is refused rather than read in part.
 pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
-    if bytes.starts_with(b"PK\x03\x04") {
-        return Err(Error::Compressed);
-    }
+    let unpacked;
+    let bytes = if bytes.starts_with(b"PK\x03\x04") {
+        unpacked = unpack(bytes)?;
+        unpacked.as_slice()
+    } else {
+        bytes
+    };
     let options = Options { strict_end_tags: true, ..Options::default() };
     let root = options.parse(bytes)?;
     if root.name != "score-partwise" {

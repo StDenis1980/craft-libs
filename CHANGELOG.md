@@ -14,7 +14,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-notation
 
-- New crate: a score model for music notation and a bounded importer for uncompressed `score-partwise` MusicXML.
+- New crate: a score model for music notation and a bounded importer for `score-partwise` MusicXML, plain or compressed (`.mxl`).
   What it does not keep is listed in `Import::skipped`. Exploratory; the model may change.
 
 ### craft-ui-panels: one unsaved-changes dialog

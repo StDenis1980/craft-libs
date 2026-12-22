@@ -3585,6 +3585,7 @@ version = "0.1.0"
 dependencies = [
  "craft-score",
  "craft-xml",
+ "craft-zip",
  "thiserror 2.0.21",
 ]
 
