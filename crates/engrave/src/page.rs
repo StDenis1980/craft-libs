@@ -462,7 +462,7 @@ fn name_width(part: &Part) -> f32 {
 }
 
 /// How much wider than the page a line the file asks for may be before it is split.
-const SQUEEZE: f32 = 1.08;
+const SQUEEZE: f32 = 1.25;
 
 /// Which measures go on each system: the file's own line breaks, and as many as fit in a
 /// file without them. A line of the file that is too long for the page is split evenly.
