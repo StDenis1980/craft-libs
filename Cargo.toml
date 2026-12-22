@@ -193,6 +193,7 @@ craft-prc = { path = "crates/prc" }
 craft-lottie = { path = "crates/lottie" }
 craft-menu = { path = "crates/menu" }
 craft-metafile = { path = "crates/metafile" }
+craft-metafile-raster = { path = "crates/metafile-raster" }
 craft-offcrypto = { path = "crates/offcrypto" }
 craft-opc = { path = "crates/opc" }
 craft-openpgp = { path = "crates/openpgp" }

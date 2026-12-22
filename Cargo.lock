@@ -3552,6 +3552,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-metafile-raster"
+version = "0.1.0"
+dependencies = [
+ "craft-metafile",
+ "image",
+ "kurbo",
+ "skrifa 0.47.0",
+ "vello_cpu 0.2.0",
+]
+
+[[package]]
 name = "craft-midi"
 version = "0.1.0"
 dependencies = [
