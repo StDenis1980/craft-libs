@@ -495,7 +495,12 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
         .child("part-list")
         .into_iter()
         .flat_map(|l| l.children("score-part"))
-        .filter_map(|p| Some((p.attr("id")?, text(p, "part-name").unwrap_or_default())))
+        .filter_map(|p| {
+            // An empty display name is how a file hides a part's name.
+            let hidden = p.child("part-name-display").is_some_and(|d| d.child("display-text").is_none());
+            let name = if hidden { None } else { text(p, "part-name") };
+            Some((p.attr("id")?, name.unwrap_or_default()))
+        })
         .collect();
     let title = root.child("work").and_then(|w| text(w, "work-title")).or_else(|| text(&root, "movement-title")).unwrap_or_default();
     let mut log = Log::default();
