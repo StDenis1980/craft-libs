@@ -25,7 +25,7 @@ pub use pdf::{PdfError, PdfFonts, to_pdf};
 
 pub use svg::{SvgOptions, to_svg};
 
-use craft_notation::Score;
+use craft_notation::{NoteRef, Score};
 
 /// Page size and margins, in staff spaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +110,16 @@ pub enum Item {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
     pub items: Vec<Item>,
+    /// The noteheads drawn, so that a click or a selection can be matched to its note.
+    pub heads: Vec<Head>,
+}
+
+/// Where a note's head is: the middle of it, in the coordinates of the items.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Head {
+    pub x: f32,
+    pub y: f32,
+    pub note: NoteRef,
 }
 
 #[derive(Debug, thiserror::Error)]

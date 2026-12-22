@@ -137,3 +137,18 @@ fn hostile_scores() {
     let nan = Options { height: f32::NAN, ..options };
     let _ = engrave(&score(measure, 1), &nan);
 }
+
+#[test]
+fn each_head_names_its_note_and_sits_where_its_pitch_puts_it() {
+    let chord = note("", "G", 1, "quarter").replace("<pitch>", "<chord/><pitch>");
+    let rest = "<note><rest/><duration>1</duration></note>";
+    let bar = format!("{}{chord}{rest}{}", note("", "C", 1, "quarter"), note("", "E", 1, "quarter"));
+    let score = score(&bar, 1);
+    let pages = engrave(&score, &Options::default()).unwrap();
+    let heads = &pages[0].heads;
+    assert_eq!(heads.iter().map(|h| h.note.note).collect::<std::collections::BTreeSet<_>>().len(), 3);
+    let at = |index| heads.iter().find(|h| h.note.note == index).unwrap();
+    // C, then G a fifth above in the same column, then E further on and between them.
+    assert!(at(1).y < at(2).y && at(2).y < at(0).y);
+    assert!(at(2).x > at(0).x);
+}

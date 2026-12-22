@@ -11,6 +11,13 @@ This is a first, exploratory version: the model may still change.
 | Compressed MusicXML (`.mxl`) | as plain MusicXML | no |
 | `score-timewise` | refused | no |
 
+## Editing
+
+`Editor` changes a score by patching its own file, so what the model does not hold is not lost,
+and a file saved without edits is the file that was opened. It changes written pitch (by letter,
+semitone or octave), moves tied notes together, keeps the accidentals around a change right and
+can undo and redo.
+
 ## What is kept
 
 Title, composer, parts and their staff count; keys, meters and clefs; notes, chords, rests, voices,

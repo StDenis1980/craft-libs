@@ -482,17 +482,18 @@ fn page_setup(root: &El) -> Option<PageSetup> {
 }
 
 /// The most an `.mxl` archive may hold, and the most its score may expand to.
-const MXL_LIMITS: craft_zip::Limits = craft_zip::Limits { max_entries: 1024, max_total_bytes: 96 << 20 };
-const MAX_SCORE_BYTES: u64 = 64 << 20;
+pub(crate) const MXL_LIMITS: craft_zip::Limits = craft_zip::Limits { max_entries: 1024, max_total_bytes: 96 << 20 };
+pub(crate) const MAX_SCORE_BYTES: u64 = 64 << 20;
 
-/// The score inside an `.mxl` archive: the first root file its container lists.
-fn unpack(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+/// The score inside an `.mxl` archive: the first root file its container lists, with its name.
+pub(crate) fn root_file(bytes: &[u8]) -> Result<(String, Vec<u8>), Error> {
     let mut archive = craft_zip::Archive::open(bytes, MXL_LIMITS)?;
     let container = archive.read("META-INF/container.xml", 1 << 20)?.ok_or(Error::NoScore)?;
     let container = Options::default().parse(&container)?;
     let path =
         container.child("rootfiles").and_then(|files| files.child("rootfile")).and_then(|file| file.attr("full-path")).ok_or(Error::NoScore)?;
-    archive.read(path, MAX_SCORE_BYTES)?.ok_or(Error::NoScore)
+    let score = archive.read(path, MAX_SCORE_BYTES)?.ok_or(Error::NoScore)?;
+    Ok((path.to_string(), score))
 }
 
 /// Reads a `score-partwise` MusicXML document, plain (`.musicxml`) or compressed (`.mxl`).
@@ -501,7 +502,7 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     let unpacked;
     let bytes = if bytes.starts_with(b"PK\x03\x04") {
-        unpacked = unpack(bytes)?;
+        unpacked = root_file(bytes)?.1;
         unpacked.as_slice()
     } else {
         bytes
