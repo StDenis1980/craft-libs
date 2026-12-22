@@ -529,14 +529,14 @@ fn starts(score: &Score, index: usize, test: impl Fn(&Measure) -> bool) -> bool 
 }
 
 impl Layout<'_> {
-    /// Staff lines, clefs, key, names and the line joining the staves.
-    fn system_start(&self, top: f32, system: usize, carry: &Carry, out: &mut Vec<Item>) -> f32 {
+    /// Staff lines to `end`, clefs, key, names and the line joining the staves.
+    fn system_start(&self, top: f32, system: usize, end: f32, carry: &Carry, out: &mut Vec<Item>) {
         let left = self.options.margin + self.indent;
         let tops: Vec<f32> = self.staves.iter().map(|s| top + s.offset).collect();
         for y in &tops {
             for line in 0..5 {
                 let y = y + line as f32;
-                out.push(Item::Line { x1: left, y1: y, x2: self.right(), y2: y, width: 0.1 });
+                out.push(Item::Line { x1: left, y1: y, x2: end, y2: y, width: 0.1 });
             }
         }
         if let (Some(a), Some(b)) = (tops.first(), tops.last()) {
@@ -559,21 +559,11 @@ impl Layout<'_> {
                 out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
             }
         }
-        self.prefix(carry, system == 0)
     }
 
     /// One line of music: `line.measures` justified across the page.
     fn system(&self, line: Line, carry: &mut Carry, sheet: &mut Sheet) {
-        let prefix = self.system_start(line.top, line.number, carry, &mut sheet.items);
-        let tops: Vec<f32> = self.staves.iter().map(|s| line.top + s.offset).collect();
-        if line.number == 0 {
-            self.first_meter(&tops, &mut sheet.items);
-        }
-        let mut x = self.options.margin + self.indent + prefix;
-        // Pedals still down carry on from the start of this line.
-        for pedal in carry.pedals.values_mut() {
-            *pedal = PedalLine { x, y: line.top + pedal.y };
-        }
+        let mut x = self.options.margin + self.indent + self.prefix(carry, line.number == 0);
         let found = || line.measures.iter().filter_map(|i| line.spacings.get(*i));
         let notes: f32 = found().map(|s| s.notes).sum();
         let leads: f32 = found().map(|s| s.lead).sum();
@@ -581,8 +571,22 @@ impl Layout<'_> {
         let coming = line.measures.last().and_then(|last| self.meter_at(last + 1));
         let announced = if coming.is_some() { 3.0 } else { 0.0 };
         let free = (self.right() - x - leads - announced).max(1.0);
-        // The last line is not pulled out to the margin unless it is nearly full.
-        let stretch = if line.justify || notes > free * 0.5 { free / notes.max(1.0) } else { 1.0 };
+        // The last line is not pulled out to the margin unless it is nearly full, and its
+        // staves stop where its music does.
+        let (stretch, end) = if line.justify || notes > free * 0.5 {
+            (free / notes.max(1.0), self.right())
+        } else {
+            (1.0, (x + leads + notes + announced).min(self.right()))
+        };
+        self.system_start(line.top, line.number, end, carry, &mut sheet.items);
+        let tops: Vec<f32> = self.staves.iter().map(|s| line.top + s.offset).collect();
+        if line.number == 0 {
+            self.first_meter(&tops, &mut sheet.items);
+        }
+        // Pedals still down carry on from the start of this line.
+        for pedal in carry.pedals.values_mut() {
+            *pedal = PedalLine { x, y: line.top + pedal.y };
+        }
         for &index in line.measures {
             let Some(spacing) = line.spacings.get(index) else { continue };
             let width = spacing.lead + spacing.notes * stretch;
@@ -602,8 +606,8 @@ impl Layout<'_> {
             }
         }
         for pedal in carry.pedals.values_mut() {
-            if pedal.x < self.right() - 0.5 {
-                sheet.items.push(Item::Line { x1: pedal.x, y1: pedal.y, x2: self.right(), y2: pedal.y, width: 0.12 });
+            if pedal.x < end - 0.5 {
+                sheet.items.push(Item::Line { x1: pedal.x, y1: pedal.y, x2: end, y2: pedal.y, width: 0.12 });
             }
             pedal.y -= line.top;
         }

@@ -104,6 +104,22 @@ fn a_pdf_has_the_pages_of_the_score_and_needs_its_fonts() {
     assert!(matches!(to_pdf(&pages, &options, PdfFonts { music: b"no font", text: &[FACE] }), Err(PdfError::Font("music"))));
 }
 
+#[test]
+fn a_short_last_line_ends_with_its_staves_and_needs_no_superscript_glyphs() {
+    let chord = "<harmony><root><root-step>G</root-step></root><kind>dominant</kind></harmony>";
+    let options = Options::default();
+    let pages = engrave(&score(&format!("{chord}{}", note("", "C", 1024, "whole")), 1), &options).unwrap();
+    let right = options.width - options.margin;
+    let lines = pages[0].items.iter().filter_map(|item| match item {
+        Item::Line { x1, y1, x2, y2, .. } if y1 == y2 && x2 - x1 > 10.0 => Some(*x2),
+        _ => None,
+    });
+    let ends: Vec<f32> = lines.collect();
+    assert!(!ends.is_empty() && ends.iter().all(|&end| end < right - 1.0), "{ends:?}");
+    let svg = to_svg(&pages[0], &options, &SvgOptions::default());
+    assert!(!svg.contains('⁷') && svg.contains(">7</tspan>"), "{svg}");
+}
+
 /// Absurd but importable values are refused or drawn; they never panic or loop.
 #[test]
 fn hostile_scores() {

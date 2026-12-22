@@ -50,6 +50,31 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// Text with its superscript figures written as raised, smaller ordinary ones: not every text
+/// font has the superscript characters.
+fn raised(text: &str, size: f32) -> String {
+    const FIGURES: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let figure = |c: char| FIGURES.iter().position(|&f| f == c).and_then(|at| char::from_digit(at as u32, 10));
+    let mut out = String::new();
+    let mut up = false;
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let high = figure(first).is_some();
+        let end = rest.find(|c| figure(c).is_some() != high).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        let run = escape(&run.chars().map(|c| figure(c).unwrap_or(c)).collect::<String>());
+        let shift = size * 0.35;
+        let _ = match (high, up) {
+            (true, _) => write!(out, r#"<tspan font-size="{:.2}" dy="{:.2}">{run}</tspan>"#, size * 0.65, -shift),
+            (false, true) => write!(out, r#"<tspan dy="{shift:.2}">{run}</tspan>"#),
+            (false, false) => write!(out, "{run}"),
+        };
+        up = high;
+        rest = after;
+    }
+    out
+}
+
 fn write_item(out: &mut String, item: &Item) -> std::fmt::Result {
     match item {
         Item::Line { x1, y1, x2, y2, width } => {
@@ -76,7 +101,7 @@ fn write_item(out: &mut String, item: &Item) -> std::fmt::Result {
             };
             let weight = if *bold { "bold" } else { "normal" };
             let style = if *italic { "italic" } else { "normal" };
-            let text = escape(text);
+            let text = raised(text, *size);
             writeln!(
                 out,
                 r#"<text x="{x:.2}" y="{y:.2}" font-size="{size}" text-anchor="{anchor}" font-weight="{weight}" font-style="{style}">{text}</text>"#
