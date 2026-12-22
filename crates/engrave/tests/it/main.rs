@@ -1,0 +1,139 @@
+use craft_engrave::{Error, Item, Options, Page, SvgOptions, engrave, to_svg};
+#[cfg(feature = "pdf")]
+use craft_engrave::{PdfError, PdfFonts, to_pdf};
+use craft_notation::{Score, import_musicxml};
+
+fn score(measure: &str, measures: usize) -> Score {
+    let mut xml =
+        String::from(r#"<score-partwise><part-list><score-part id="P1"><part-name>A &lt; B</part-name></score-part></part-list><part id="P1">"#);
+    for i in 0..measures {
+        let divisions = if i == 0 { "<attributes><divisions>256</divisions></attributes>" } else { "" };
+        xml.push_str(&format!(r#"<measure number="{}">{divisions}{measure}</measure>"#, i + 1));
+    }
+    xml.push_str("</part></score-partwise>");
+    import_musicxml(xml.as_bytes()).unwrap().score
+}
+
+fn glyphs(pages: &[Page], wanted: char) -> Vec<(f32, f32)> {
+    let items = pages.iter().flat_map(|p| &p.items);
+    items.filter_map(|i| if let Item::Glyph { x, y, code, .. } = i { (*code == wanted).then_some((*x, *y)) } else { None }).collect()
+}
+
+fn note(extra: &str, step: &str, duration: u32, kind: &str) -> String {
+    format!("<note {extra}><pitch><step>{step}</step><octave>4</octave></pitch><duration>{duration}</duration><type>{kind}</type></note>")
+}
+
+const BLACK_HEAD: char = '\u{E0A4}';
+const THREE: char = '\u{E883}';
+
+#[test]
+fn every_printed_note_is_on_a_page() {
+    let measure = note("", "C", 256, "quarter").repeat(3) + &note(r#"print-object="no""#, "D", 256, "quarter");
+    let options = Options::default();
+    let pages = engrave(&score(&measure, 120), &options).unwrap();
+    assert!(pages.len() > 1);
+    let heads = glyphs(&pages, BLACK_HEAD);
+    assert_eq!(heads.len(), 360, "hidden notes take time but are not drawn");
+    assert!(heads.iter().all(|(x, y)| *x > 0.0 && *x < options.width && *y > 0.0 && *y < options.height));
+}
+
+/// Exporters split a beat of 256 into 85 + 85 + 86, which must still read as one triplet.
+#[test]
+fn a_rounded_triplet_gets_one_number() {
+    let triplet = |d| {
+        note("", "E", d, "eighth")
+            .replace("</type>", "</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>")
+    };
+    let measure = triplet(85) + &triplet(85) + &triplet(86);
+    let pages = engrave(&score(&measure.repeat(2), 1), &Options::default()).unwrap();
+    assert_eq!(glyphs(&pages, THREE).len(), 2);
+}
+
+#[test]
+fn syllables_do_not_run_into_each_other() {
+    let sung = note("", "C", 64, "16th").replace("</note>", "<lyric><text>throughout</text></lyric></note>");
+    let pages = engrave(&score(&sung.repeat(4), 1), &Options::default()).unwrap();
+    let xs: Vec<f32> =
+        pages[0].items.iter().filter_map(|i| if let Item::Text { x, text, .. } = i { (text == "throughout").then_some(*x) } else { None }).collect();
+    assert_eq!(xs.len(), 4);
+    assert!(xs.windows(2).all(|w| w[1] - w[0] > 6.0), "{xs:?}");
+}
+
+#[test]
+fn svg_escapes_text_and_embeds_the_font() {
+    let options = Options::default();
+    let mut titled = score(&note("", "C", 1024, "whole"), 1);
+    titled.title = "A < B".to_string();
+    let pages = engrave(&titled, &options).unwrap();
+    let svg = to_svg(&pages[0], &options, &SvgOptions { font: Some(b"font"), font_family: "" });
+    assert!(svg.contains("A &lt; B"));
+    assert!(svg.contains("base64,Zm9udA==)"));
+}
+
+#[test]
+fn the_files_line_and_page_breaks_are_kept() {
+    let whole = note("", "C", 1024, "whole");
+    let broken = |print: &str| {
+        let mut score = score(&whole, 4);
+        let measure = &mut score.parts[0].measures[2];
+        measure.new_system = print == "system";
+        measure.new_page = print == "page";
+        engrave(&score, &Options::default()).unwrap()
+    };
+    let rows = |pages: &[Page]| {
+        let heads = glyphs(pages, '\u{E0A2}');
+        heads.windows(2).filter(|w| w[1].1 > w[0].1).count() + 1
+    };
+    assert_eq!(rows(&broken("")), 1);
+    assert_eq!(rows(&broken("system")), 2);
+    assert_eq!(rows(&broken("page")), 2);
+    assert_eq!(broken("page").len(), 1, "a page break is not kept on a nearly empty page");
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn a_pdf_has_the_pages_of_the_score_and_needs_its_fonts() {
+    const FACE: &[u8] = include_bytes!("../../../font-subset/tests/data/abeezee/ABeeZee-Regular.ttf");
+    let options = Options::default();
+    let pages = engrave(&score(&note("", "C", 1024, "whole"), 120), &options).unwrap();
+    let fonts = PdfFonts { music: FACE, text: &[FACE] };
+    let pdf = to_pdf(&pages, &options, fonts).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let count = format!("/Count {}", pages.len());
+    assert!(pdf.windows(count.len()).any(|w| w == count.as_bytes()), "{count}");
+    assert!(matches!(to_pdf(&pages, &options, PdfFonts { music: b"no font", text: &[FACE] }), Err(PdfError::Font("music"))));
+}
+
+#[test]
+fn a_short_last_line_ends_with_its_staves_and_needs_no_superscript_glyphs() {
+    let chord = "<harmony><root><root-step>G</root-step></root><kind>dominant</kind></harmony>";
+    let options = Options::default();
+    let pages = engrave(&score(&format!("{chord}{}", note("", "C", 1024, "whole")), 1), &options).unwrap();
+    let right = options.width - options.margin;
+    let lines = pages[0].items.iter().filter_map(|item| match item {
+        Item::Line { x1, y1, x2, y2, .. } if y1 == y2 && x2 - x1 > 10.0 => Some(*x2),
+        _ => None,
+    });
+    let ends: Vec<f32> = lines.collect();
+    assert!(!ends.is_empty() && ends.iter().all(|&end| end < right - 1.0), "{ends:?}");
+    let svg = to_svg(&pages[0], &options, &SvgOptions::default());
+    assert!(!svg.contains('⁷') && svg.contains(">7</tspan>"), "{svg}");
+}
+
+/// Absurd but importable values are refused or drawn; they never panic or loop.
+#[test]
+fn hostile_scores() {
+    let options = Options::default();
+    assert!(matches!(engrave(&Score::default(), &options), Err(Error::Empty)));
+    let measure = r#"<attributes><key><fifths>127</fifths></key><time><beats>4294967295+4294967295</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>255</line><clef-octave-change>-128</clef-octave-change></clef></attributes>
+        <note><pitch><step>C</step><alter>1e30</alter><octave>127</octave></pitch><duration>1</duration><type>1024th</type><dot/><beam number="255">begin</beam></note>
+        <note><chord/><pitch><step>C</step><octave>-128</octave></pitch><duration>1</duration></note>
+        <note><rest/><duration>1</duration><time-modification><actual-notes>0</actual-notes><normal-notes>0</normal-notes></time-modification></note>"#;
+    let pages = engrave(&score(measure, 2), &options).unwrap();
+    assert!(pages.iter().map(|p| p.items.len()).sum::<usize>() < 2000);
+    let small = Options { width: 10.0, ..options };
+    assert!(matches!(engrave(&score(measure, 1), &small), Err(Error::PageTooSmall)));
+    let nan = Options { height: f32::NAN, ..options };
+    let _ = engrave(&score(measure, 1), &nan);
+}

@@ -15,13 +15,14 @@ fn voices_chords_tuplets_and_skipped_elements() {
     assert!(measure.changes.iter().any(|c| c.kind == ChangeKind::Meter { beats: vec![3], beat_type: 4 }));
 
     let events = &measure.events;
-    assert_eq!(events.len(), 5, "the chord note joins its event");
+    assert_eq!(events.len(), 6, "the chord note joins its event");
+    assert!(events[4].hidden && !events[5].hidden);
     // Three triplet eighths fill one quarter exactly.
     assert_eq!(Some(events[3].onset), time(1, 4));
     assert_eq!(events[3].notes.len(), 2);
     assert!(events[3].notes[0].tie_start);
     // `backup` returns the second voice to the barline.
-    assert_eq!((events[4].onset, events[4].staff, Some(events[4].duration)), (Time::ZERO, 2, time(3, 4)));
+    assert_eq!((events[5].onset, events[5].staff, Some(events[5].duration)), (Time::ZERO, 2, time(3, 4)));
 
     let skipped: Vec<&str> = import.skipped.iter().map(|s| s.element.as_str()).collect();
     assert_eq!(skipped, ["figured-bass"]);
@@ -34,7 +35,7 @@ fn chord_symbols_transposition_pedal_and_offset() {
     let chord = &measure.harmonies[0];
     assert_eq!((chord.kind.as_str(), chord.bass.is_some(), chord.degrees.len()), ("dominant", true, 1));
     assert!(measure.changes.iter().any(|c| matches!(c.kind, ChangeKind::Transpose { chromatic: -2, .. })));
-    let pedal = measure.directions.iter().find(|d| matches!(d.kind, DirectionKind::Pedal(_))).unwrap();
+    let pedal = measure.directions.iter().find(|d| matches!(d.kind, DirectionKind::Pedal { .. })).unwrap();
     // Written at the end of the bar, moved back one quarter by `offset`.
     assert_eq!(Some(pedal.onset), time(1, 2));
 }
@@ -59,9 +60,25 @@ fn reads_what_craft_score_writes() {
     assert_eq!((events.len(), events[0].notes.len(), Some(events[0].duration)), (1, 2, time(1, 2)));
 }
 
+/// An `.mxl` holding `score` where its container says it is.
+fn mxl(named: &str, score: &[u8]) -> Vec<u8> {
+    let container = format!(r#"<container><rootfiles><rootfile full-path="{named}"/></rootfiles></container>"#);
+    let mut writer = craft_zip::Writer::new();
+    writer.add("META-INF/container.xml", container.as_bytes(), craft_zip::Compression::Deflated).unwrap();
+    writer.add("music/score.xml", score, craft_zip::Compression::Deflated).unwrap();
+    writer.finish().unwrap()
+}
+
+#[test]
+fn reads_the_score_a_compressed_file_names() {
+    let packed = import_musicxml(&mxl("music/score.xml", DUET.as_bytes())).unwrap();
+    assert_eq!(packed.score, import_musicxml(DUET.as_bytes()).unwrap().score);
+    assert!(matches!(import_musicxml(&mxl("elsewhere.xml", DUET.as_bytes())), Err(Error::NoScore)));
+}
+
 #[test]
 fn refuses_what_it_cannot_read_whole() {
-    assert!(matches!(import_musicxml(b"PK\x03\x04rest"), Err(Error::Compressed)));
+    assert!(matches!(import_musicxml(b"PK\x03\x04rest"), Err(Error::Archive(_))), "a cut-off .mxl is refused");
     assert!(matches!(import_musicxml(b"<score-timewise/>"), Err(Error::NotPartwise(_))));
     let cut = &DUET.as_bytes()[..DUET.find("<backup>").unwrap()];
     assert!(matches!(import_musicxml(cut), Err(Error::Xml(_))), "a cut-off file is not a shorter score");

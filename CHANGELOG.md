@@ -4,9 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-engrave
+
+- New crate: lays a `craft-notation` score out into pages and writes them as SVG, with music symbols from a SMuFL font
+  the caller supplies. A first version; see its README for what it does not draw yet.
+- `craft-engrave`: `to_pdf` behind the `pdf` feature writes the pages as one PDF with the fonts the caller supplies.
+- `craft-notation`: `Event::hidden` for notes and rests the file marks as not printed; the page setup, system and page
+  breaks, centred credits, heading text and pedal lines of the file. `DirectionKind::Text` and `DirectionKind::Pedal`
+  now have named fields.
+
 ### craft-notation
 
-- New crate: a score model for music notation and a bounded importer for uncompressed `score-partwise` MusicXML.
+- New crate: a score model for music notation and a bounded importer for `score-partwise` MusicXML, plain or compressed (`.mxl`).
   What it does not keep is listed in `Import::skipped`. Exploratory; the model may change.
 
 ### craft-ui-panels: one unsaved-changes dialog

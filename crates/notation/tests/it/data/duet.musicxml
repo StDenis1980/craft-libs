@@ -26,6 +26,8 @@
         <type>half</type><staff>1</staff><notations><slur type="start" number="1"/></notations></note>
       <note><chord/><pitch><step>D</step><octave>5</octave></pitch><duration>12</duration><voice>1</voice><type>half</type><staff>1</staff></note>
       <backup><duration>18</duration></backup>
+      <note print-object="no"><rest/><duration>6</duration><voice>9</voice><staff>1</staff></note>
+      <backup><duration>6</duration></backup>
       <note><pitch><step>F</step><octave>2</octave></pitch><duration>18</duration><voice>5</voice><type>half</type><dot/><staff>2</staff></note>
       <harmony><root><root-step>C</root-step></root><kind>dominant</kind><bass><bass-step>E</bass-step></bass>
         <degree><degree-value>9</degree-value><degree-alter>-1</degree-alter><degree-type>add</degree-type></degree></harmony>

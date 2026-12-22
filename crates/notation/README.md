@@ -8,7 +8,8 @@ This is a first, exploratory version: the model may still change.
 | Format | Read | Write |
 |---|---|---|
 | MusicXML, `score-partwise`, uncompressed (`.musicxml`, `.xml`) | partly | no |
-| Compressed MusicXML (`.mxl`), `score-timewise` | refused | no |
+| Compressed MusicXML (`.mxl`) | as plain MusicXML | no |
+| `score-timewise` | refused | no |
 
 ## What is kept
 
@@ -18,7 +19,7 @@ dynamics, text, tempo marks, hairpins and pedal marks; chord symbols; transposin
 a whole note.
 
 Page layout and playback data are dropped silently. Everything else the importer does not keep
-(for example ornaments, figured bass, `.mxl` packaging) is either refused
+(for example ornaments, figured bass, timewise scores) is either refused
 or listed in `Import::skipped`; show that list to the user.
 
 ```no_run

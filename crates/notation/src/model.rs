@@ -4,6 +4,12 @@ use crate::Time;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Score {
+    /// The page the file was laid out for, if it says.
+    pub page: Option<PageSetup>,
+    /// Centred lines under the title, such as a level or an arranger's note.
+    pub subtitles: Vec<String>,
+    /// Lines for the foot of the page, such as the copyright notice.
+    pub footer: Vec<String>,
     pub title: String,
     pub composer: String,
     pub parts: Vec<Part>,
@@ -19,12 +25,28 @@ pub struct Part {
     pub measures: Vec<Measure>,
 }
 
+/// A page in staff spaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageSetup {
+    pub width: f32,
+    /// The printed size of one staff space in millimetres; 0 if the file does not say.
+    pub space_mm: f32,
+    pub height: f32,
+    pub margin: f32,
+    /// From the bottom of one system to the top of the next; 0 if the file does not say.
+    pub system_distance: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measure {
     /// The printed number, which need not be numeric ("1", "12a", "X1").
     pub number: String,
     /// A pickup or split bar that is not counted and need not be full.
     pub implicit: bool,
+    /// The file starts a new system here.
+    pub new_system: bool,
+    /// The file starts a new page here.
+    pub new_page: bool,
     pub changes: Vec<Change>,
     /// Notes and rests in file order. Voices overlap; sort by [`Event::onset`] as needed.
     pub events: Vec<Event>,
@@ -168,6 +190,8 @@ pub struct Event {
     pub tuplet: Option<(u32, u32)>,
     pub grace: bool,
     pub cue: bool,
+    /// Takes its time but is not printed (`print-object="no"`).
+    pub hidden: bool,
     pub slurs: Vec<Span>,
     pub beams: Vec<Span>,
     /// MusicXML names: "staccato", "accent", "fermata"…
@@ -186,7 +210,11 @@ pub struct Direction {
 pub enum DirectionKind {
     /// "p", "ff", "sfz"…
     Dynamic(String),
-    Text(String),
+    /// Words over the staff; `bold` marks a heading such as a section name.
+    Text {
+        text: String,
+        bold: bool,
+    },
     Tempo {
         beat: NoteValue,
         dots: u8,
@@ -195,7 +223,10 @@ pub enum DirectionKind {
     /// A hairpin: "crescendo", "diminuendo" or "stop".
     Wedge(String),
     /// A sustain pedal mark: "start", "stop", "change"…
-    Pedal(String),
+    Pedal {
+        mark: String,
+        line: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

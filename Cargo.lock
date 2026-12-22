@@ -2643,6 +2643,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-engrave"
+version = "0.1.0"
+dependencies = [
+ "craft-notation",
+ "craft-pdf 0.1.0",
+ "krilla",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-eps"
 version = "0.1.0"
 dependencies = [
@@ -3577,6 +3587,7 @@ version = "0.1.0"
 dependencies = [
  "craft-score",
  "craft-xml",
+ "craft-zip",
  "thiserror 2.0.21",
 ]
 
