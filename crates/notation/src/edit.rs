@@ -11,6 +11,8 @@ use craft_xml::Options;
 
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
+use crate::parts;
+use crate::template::Instrument;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
 
@@ -47,6 +49,10 @@ pub enum EditError {
     Zip(#[from] craft_zip::Error),
     #[error("only UTF-8 files can be edited")]
     Encoding,
+    #[error("an instrument cannot be added to this score")]
+    CannotAddPart,
+    #[error("a score keeps at least one instrument")]
+    OnlyPart,
     #[error("there is no such note")]
     NoNote,
     #[error("an unpitched note has no pitch to change")]
@@ -625,6 +631,25 @@ impl Editor {
             return Err(EditError::Encoding);
         }
         let text = measures::remove_last(&self.text).ok_or(EditError::NotEmpty)?;
+        self.replace_all(text)
+    }
+
+    /// Adds a part for `instrument` under the others, called `name`, with empty measures
+    /// that follow the first part's meters, keys and barlines.
+    pub fn add_part(&mut self, instrument: &Instrument, name: &str) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = parts::add(&self.text, &self.import.score, instrument, name).ok_or(EditError::CannotAddPart)?;
+        self.replace_all(text)
+    }
+
+    /// Takes a whole part out, notes and all; the only part stays.
+    pub fn remove_part(&mut self, index: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = parts::remove(&self.text, index).ok_or(EditError::OnlyPart)?;
         self.replace_all(text)
     }
 

@@ -722,7 +722,8 @@ fn page_marks(score: &Score, options: &Options, number: usize, out: &mut Vec<Ite
 /// The most extra room a page puts between two systems to reach its foot.
 const MAX_SPREAD: f32 = 12.0;
 
-pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
+/// The layout of a score that has been checked, with its measures spaced.
+fn prepare<'a>(score: &'a Score, options: &'a Options) -> Result<(Layout<'a>, Vec<Spacing>), Error> {
     let measures = score.parts.iter().map(|p| p.measures.len()).max().unwrap_or(0);
     if measures == 0 {
         return Err(Error::Empty);
@@ -735,11 +736,36 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     // A score for one part needs no name before its lines.
     let indent = if score.parts.len() > 1 { score.parts.iter().map(name_width).fold(0.0, f32::max) + 3.0 } else { 0.0 };
     let layout = Layout { score, options, staves, height, indent };
-    let usable = options.width - 2.0 * options.margin - indent;
-    if usable.is_nan() || usable < 30.0 || options.height - 2.0 * options.margin < height + 10.0 {
+    let spacings: Vec<Spacing> = (0..measures).map(|i| space(score, i)).collect();
+    Ok((layout, spacings))
+}
+
+/// The whole score on one line, as wide as its music needs, and the width and height of it.
+pub fn engrave_strip(score: &Score, options: &Options) -> Result<(Page, Options), Error> {
+    let (measured, spacings) = prepare(score, options)?;
+    let mut carry = Carry::default();
+    opening(&measured, &mut carry);
+    let music: f32 = spacings.iter().map(|s| s.notes + s.lead).sum();
+    // Room for the clef and key at the start, and for a meter announced on the way.
+    let width = 2.0 * options.margin + measured.indent + measured.prefix(&carry, true) + music + 1.0;
+    let height = 2.0 * options.margin + measured.advance();
+    let wide = Options { width, height, ..*options };
+    let layout = Layout { options: &wide, ..measured };
+    let members: Vec<usize> = (0..spacings.len()).collect();
+    let mut sheet = Sheet::default();
+    let line = Line { number: 0, measures: &members, spacings: &spacings, top: options.margin, justify: true };
+    layout.system(line, &mut carry, &mut sheet);
+    let mut items = sheet.earlier;
+    items.append(&mut sheet.items);
+    Ok((Page { items, heads: sheet.heads }, wide))
+}
+
+pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
+    let (layout, spacings) = prepare(score, options)?;
+    let usable = options.width - 2.0 * options.margin - layout.indent;
+    if usable.is_nan() || usable < 30.0 || options.height - 2.0 * options.margin < layout.height + 10.0 {
         return Err(Error::PageTooSmall);
     }
-    let spacings: Vec<Spacing> = (0..measures).map(|i| space(score, i)).collect();
     let systems = break_systems(&layout, &spacings);
     let mut carry = Carry::default();
     opening(&layout, &mut carry);

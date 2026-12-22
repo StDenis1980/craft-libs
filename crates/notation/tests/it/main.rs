@@ -107,3 +107,28 @@ fn hostile_input_sweep() {
         assert!(import_musicxml(DUET.replacen(from, &to, 1).as_bytes()).is_err(), "{to}");
     }
 }
+
+#[test]
+fn an_instrument_joins_with_the_key_it_reads_and_leaves_again() {
+    use craft_notation::{ChangeKind, Editor, INSTRUMENTS, NewScore, new_score};
+    let piano = &INSTRUMENTS[0];
+    let text =
+        new_score(&NewScore { title: "T", composer: "", parts: vec![(piano, "Piano".into())], fifths: 0, beats: 3, beat_type: 4, measures: 3 })
+            .unwrap();
+    let mut editor = Editor::open(text.into_bytes()).unwrap();
+    let trumpet = INSTRUMENTS.iter().find(|i| i.id == "trumpet").unwrap();
+    assert!(editor.remove_part(0).is_err(), "the only part stays");
+    editor.add_part(trumpet, "Trumpet").unwrap();
+    let parts = &editor.import().score.parts;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].measures.len(), parts[0].measures.len());
+    let keys = parts[1].measures[0].changes.iter().find_map(|c| match c.kind {
+        ChangeKind::Key { fifths, .. } => Some(fifths),
+        _ => None,
+    });
+    assert_eq!(keys, Some(2), "a B flat trumpet reads two sharps over a concert C");
+    editor.remove_part(0).unwrap();
+    assert_eq!(editor.import().score.parts[0].name, "Trumpet");
+    editor.undo().unwrap();
+    assert_eq!(editor.import().score.parts.len(), 2);
+}

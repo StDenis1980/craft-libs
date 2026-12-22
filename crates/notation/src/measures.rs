@@ -51,7 +51,7 @@ fn ends(text: &str) -> Option<Vec<End>> {
 }
 
 /// Where each `<measure>` of each part is.
-fn measure_ranges(text: &str) -> Option<Vec<Vec<Range<usize>>>> {
+pub(crate) fn measure_ranges(text: &str) -> Option<Vec<Vec<Range<usize>>>> {
     let mut events = Options::default().events(text.as_bytes());
     let mut open = 0;
     let mut start = 0;

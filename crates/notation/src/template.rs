@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 /// Divisions per quarter note: fine enough for a 1024th.
 const DIVISIONS: u32 = 256;
-const MAX_PARTS: usize = 64;
+pub(crate) const MAX_PARTS: usize = 64;
 const MAX_MEASURES: u32 = 2000;
 
 /// An instrument a new score can be written for.
@@ -54,6 +54,45 @@ pub const INSTRUMENTS: [Instrument; 16] = [
     transposing(instrument("bass-guitar", "Bass Guitar", BASS), (0, 0, -1), 0),
 ];
 
+impl Instrument {
+    pub(crate) fn staves(&self) -> usize {
+        self.clefs.len()
+    }
+
+    /// The key signature the player reads in a concert key of `fifths`.
+    pub(crate) fn key_for(&self, fifths: i16) -> i16 {
+        let mut written = fifths + i16::from(self.key_shift);
+        // A key moved past seven signs is written as its other spelling.
+        while written > 7 {
+            written -= 12;
+        }
+        while written < -7 {
+            written += 12;
+        }
+        written
+    }
+}
+
+/// The `<staves>`, `<clef>` and `<transpose>` of an instrument's first `<attributes>`.
+pub(crate) fn staves_xml(instrument: &Instrument) -> String {
+    let mut xml = String::new();
+    let staves = instrument.staves();
+    if staves > 1 {
+        let _ = writeln!(xml, "        <staves>{staves}</staves>");
+    }
+    for (staff, (sign, line, octave)) in instrument.clefs.iter().enumerate() {
+        let numbered = if staves > 1 { format!(" number=\"{}\"", staff + 1) } else { String::new() };
+        let octave = if *octave == 0 { String::new() } else { format!("<clef-octave-change>{octave}</clef-octave-change>") };
+        let _ = writeln!(xml, "        <clef{numbered}><sign>{sign}</sign><line>{line}</line>{octave}</clef>");
+    }
+    let (diatonic, chromatic, octave) = instrument.transpose;
+    if instrument.transpose != (0, 0, 0) {
+        let octave = if octave == 0 { String::new() } else { format!("<octave-change>{octave}</octave-change>") };
+        let _ = writeln!(xml, "        <transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic>{octave}</transpose>");
+    }
+    xml
+}
+
 /// What a new score is made of.
 #[derive(Debug)]
 pub struct NewScore<'a> {
@@ -91,30 +130,14 @@ pub fn new_score(score: &NewScore) -> Option<String> {
     xml.push_str("  </part-list>\n");
     for (i, (instrument, _)) in score.parts.iter().enumerate() {
         let _ = writeln!(xml, "  <part id=\"P{}\">", i + 1);
-        // A key moved past seven signs is written as its other spelling.
-        let mut fifths = score.fifths + instrument.key_shift;
-        if fifths > 7 {
-            fifths -= 12;
-        }
+        let fifths = instrument.key_for(i16::from(score.fifths));
         let staves = instrument.clefs.len();
         for number in 1..=score.measures {
             let _ = writeln!(xml, "    <measure number=\"{number}\">");
             if number == 1 {
                 let _ = write!(xml, "      <attributes>\n        <divisions>{DIVISIONS}</divisions>\n        <key><fifths>{fifths}</fifths></key>\n");
                 let _ = writeln!(xml, "        <time><beats>{}</beats><beat-type>{}</beat-type></time>", score.beats, score.beat_type);
-                if staves > 1 {
-                    let _ = writeln!(xml, "        <staves>{staves}</staves>");
-                }
-                for (staff, (sign, line, octave)) in instrument.clefs.iter().enumerate() {
-                    let numbered = if staves > 1 { format!(" number=\"{}\"", staff + 1) } else { String::new() };
-                    let octave = if *octave == 0 { String::new() } else { format!("<clef-octave-change>{octave}</clef-octave-change>") };
-                    let _ = writeln!(xml, "        <clef{numbered}><sign>{sign}</sign><line>{line}</line>{octave}</clef>");
-                }
-                let (diatonic, chromatic, octave) = instrument.transpose;
-                if instrument.transpose != (0, 0, 0) {
-                    let octave = if octave == 0 { String::new() } else { format!("<octave-change>{octave}</octave-change>") };
-                    let _ = writeln!(xml, "        <transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic>{octave}</transpose>");
-                }
+                xml.push_str(&staves_xml(instrument));
                 xml.push_str("      </attributes>\n");
             }
             for staff in 1..=staves {
