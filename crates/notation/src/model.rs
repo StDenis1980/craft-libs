@@ -20,6 +20,8 @@ pub struct Score {
 pub struct Part {
     pub id: String,
     pub name: String,
+    /// The short name for the lines after the first; empty if the file gives none.
+    pub abbreviation: String,
     /// Number of staves, at least 1 (a piano has 2).
     pub staves: u8,
     pub measures: Vec<Measure>,
@@ -66,6 +68,8 @@ pub struct Change {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChangeKind {
+    /// The size of a staff in percent of the normal one, as for a cue or solo line.
+    StaffSize(u16),
     /// `fifths` is the number of sharps (positive) or flats (negative).
     Key { fifths: i8, mode: Option<String> },
     /// `beats` keeps additive groups: 3+2/8 is `[3, 2]` over 8.
@@ -222,6 +226,9 @@ pub enum DirectionKind {
     },
     /// A hairpin: "crescendo", "diminuendo" or "stop".
     Wedge(String),
+    /// Notes written away from where they sound: `1` is an octave lower on the page (8va),
+    /// `-1` an octave higher (8vb), `2` and `-2` two octaves, `0` ends the line.
+    OctaveShift(i8),
     /// A sustain pedal mark: "start", "stop", "change"…
     Pedal {
         mark: String,

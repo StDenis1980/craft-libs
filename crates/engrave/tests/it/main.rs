@@ -152,3 +152,60 @@ fn each_head_names_its_note_and_sits_where_its_pitch_puts_it() {
     assert!(at(1).y < at(3).y && at(3).y < at(0).y);
     assert!(at(3).x > at(2).x && at(2).x > at(0).x);
 }
+
+fn pages_of(measure: &str, measures: usize) -> Vec<Page> {
+    engrave(&score(measure, measures), &Options::default()).unwrap()
+}
+
+#[test]
+fn an_octave_line_writes_the_notes_under_it_an_octave_away() {
+    let shift = |kind: &str| format!(r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#);
+    let quarter = note("", "C", 256, "quarter");
+    let bar = format!("{quarter}{}{quarter}{}{quarter}", shift("down"), shift("stop"));
+    let heads = glyphs(&pages_of(&bar, 1), BLACK_HEAD);
+    assert!(heads[1].1 > heads[0].1, "8va is written lower: {heads:?}");
+    assert_eq!(heads[2].1, heads[0].1, "and only up to its end");
+}
+
+#[test]
+fn a_small_staff_has_its_lines_closer_together() {
+    let gap = |attributes: &str| {
+        let pages = pages_of(&format!("{attributes}{}", note("", "C", 1024, "whole")), 1);
+        let mut lines: Vec<f32> = pages[0]
+            .items
+            .iter()
+            .filter_map(|i| if let Item::Line { x1, y1, x2, y2, .. } = i { (y1 == y2 && x2 - x1 > 5.0).then_some(*y1) } else { None })
+            .collect();
+        lines.truncate(2);
+        lines[1] - lines[0]
+    };
+    let small = r#"<attributes><staff-details><staff-size scaling="55">55</staff-size></staff-details></attributes>"#;
+    assert!(gap(small) < 0.6 * gap(""));
+}
+
+#[test]
+fn a_beam_between_two_staves_replaces_the_flags() {
+    let beamed = |staff: u8, octave: u8, kind: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>{octave}</octave></pitch><duration>128</duration><voice>1</voice><type>eighth</type><staff>{staff}</staff><beam number=\"1\">{kind}</beam></note>"
+        )
+    };
+    let bar = format!("<attributes><staves>2</staves></attributes>{}{}", beamed(1, 5, "begin"), beamed(2, 3, "end"));
+    let pages = pages_of(&bar, 1);
+    let flags = pages[0].items.iter().filter(|i| matches!(i, Item::Glyph { code, .. } if ('\u{E240}'..='\u{E24F}').contains(code))).count();
+    let beams = pages[0].items.iter().filter(|i| matches!(i, Item::Polygon(_))).count();
+    assert_eq!((flags, beams), (0, 1));
+}
+
+#[test]
+fn a_word_over_a_tempo_mark_is_not_printed_on_it() {
+    let words = |kind: &str| format!("<direction><direction-type>{kind}</direction-type></direction>");
+    let tempo = words("<metronome><beat-unit>half</beat-unit><per-minute>66</per-minute></metronome>");
+    let bar = format!("{}{tempo}{}", words("<words>Adagio</words>"), note("", "C", 1024, "whole"));
+    let pages = pages_of(&bar, 1);
+    let y = |wanted: &str| {
+        pages[0].items.iter().find_map(|i| if let Item::Text { y, text, .. } = i { (text == wanted).then_some(*y) } else { None }).unwrap()
+    };
+    assert!((y("Adagio") - y("= 66")).abs() > 1.0);
+    assert_eq!(glyphs(&pages, '\u{ECA3}').len(), 1, "the tempo counts halves");
+}

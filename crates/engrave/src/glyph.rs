@@ -7,7 +7,20 @@ pub const DOT: char = '\u{E1E7}';
 pub const REPEAT_DOT: char = '\u{E044}';
 pub const PEDAL_DOWN: char = '\u{E650}';
 pub const PEDAL_UP: char = '\u{E655}';
-pub const METRONOME_QUARTER: char = '\u{ECA5}';
+pub const METRONOME_DOT: char = '\u{ECB7}';
+
+/// The note of a tempo mark.
+pub fn metronome(beat: craft_notation::NoteValue) -> char {
+    use craft_notation::NoteValue;
+    match beat {
+        NoteValue::Breve => '\u{ECA0}',
+        NoteValue::Whole => '\u{ECA2}',
+        NoteValue::Half => '\u{ECA3}',
+        NoteValue::Eighth => '\u{ECA7}',
+        NoteValue::N16 => '\u{ECA9}',
+        _ => '\u{ECA5}',
+    }
+}
 
 pub fn clef(sign: &str) -> char {
     match sign {

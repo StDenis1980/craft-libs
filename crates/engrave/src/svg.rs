@@ -50,13 +50,16 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Flat and sharp signs drawn with the music font: a text font without them would take the
+/// Flat, sharp and note signs drawn with the music font: a text font without them would take the
 /// whole line into another font.
 fn signs(text: String, size: f32) -> String {
     let (large, lift) = (size * 1.5, size * 0.25);
     let mut out = text;
-    for (sign, code) in [('♭', "&#xE260;"), ('♯', "&#xE262;")] {
-        let drawn = format!(r#"<tspan class="m" font-size="{large:.2}" dy="-{lift:.2}">{code}</tspan><tspan dy="{lift:.2}">&#x200A;</tspan>"#);
+    let notes = [('♩', "&#xECA5;"), ('♪', "&#xECA7;"), ('♫', "&#xECA7;&#xECA7;"), ('♬', "&#xECA9;&#xECA9;")];
+    for (sign, code) in [('♭', "&#xE260;"), ('♮', "&#xE261;"), ('♯', "&#xE262;")].into_iter().chain(notes) {
+        // Raised by a shift of its own: a spacing character to lower the line again would be one
+        // more sign for the text font to miss.
+        let drawn = format!(r#"<tspan class="m" font-size="{large:.2}" baseline-shift="{lift:.2}">{code}</tspan>"#);
         out = out.replace(sign, &drawn);
     }
     out

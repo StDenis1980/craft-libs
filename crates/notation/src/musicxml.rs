@@ -266,7 +266,7 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
             "clef" => (clef(child), child.attr("number").or(Some("1"))),
             "transpose" => (transpose(child), child.attr("number")),
             // Staff size is page layout; anything else (tablature tuning, line count) is content.
-            "staff-details" if child.elements().all(|e| e.name == "staff-size") => continue,
+            "staff-details" if child.elements().all(|e| e.name == "staff-size") => (staff_size(child), child.attr("number")),
             other => {
                 log.skip(other);
                 continue;
@@ -278,6 +278,12 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
         }
     }
     Ok(())
+}
+
+fn staff_size(el: &El) -> Option<ChangeKind> {
+    let size = el.child("staff-size")?;
+    let percent: f32 = size.attr("scaling").map_or_else(|| size.text().trim().parse().ok(), |s| s.parse().ok())?;
+    (30.0..=200.0).contains(&percent).then(|| ChangeKind::StaffSize(percent.round() as u16))
 }
 
 fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
@@ -295,6 +301,16 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
             "pedal" => {
                 let line = mark.attr("line") == Some("yes");
                 kinds.push(DirectionKind::Pedal { mark: mark.attr("type").unwrap_or_default().to_string(), line });
+            }
+            "octave-shift" => {
+                let octaves = if mark.attr("size") == Some("15") { 2 } else { 1 };
+                match mark.attr("type") {
+                    Some("down") => kinds.push(DirectionKind::OctaveShift(octaves)),
+                    Some("up") => kinds.push(DirectionKind::OctaveShift(-octaves)),
+                    Some("stop") => kinds.push(DirectionKind::OctaveShift(0)),
+                    Some("continue") => {}
+                    _ => log.skip("octave-shift"),
+                }
             }
             "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
             "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
@@ -406,7 +422,7 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
 
 fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
     let id = el.attr("id").unwrap_or_default().to_string();
-    let mut part = Part { id, name, staves: 1, measures: Vec::new() };
+    let mut part = Part { id, name, abbreviation: String::new(), staves: 1, measures: Vec::new() };
     let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
     for child in el.children("measure") {
         let mut measure = Measure {
@@ -512,18 +528,20 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     if root.name != "score-partwise" {
         return Err(Error::NotPartwise(root.name.clone()));
     }
-    let names: HashMap<&str, String> = root
+    let names: HashMap<&str, (String, String)> = root
         .child("part-list")
         .into_iter()
         .flat_map(|l| l.children("score-part"))
-        .filter_map(|p| Some((p.attr("id")?, text(p, "part-name").unwrap_or_default())))
+        .filter_map(|p| Some((p.attr("id")?, (text(p, "part-name").unwrap_or_default(), text(p, "part-abbreviation").unwrap_or_default()))))
         .collect();
     let title = root.child("work").and_then(|w| text(w, "work-title")).or_else(|| text(&root, "movement-title")).unwrap_or_default();
     let mut log = Log::default();
     let mut parts = Vec::new();
     for el in root.children("part") {
-        let name = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
-        parts.push(read_part(el, name, &mut log)?);
+        let (name, abbreviation) = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
+        let mut part = read_part(el, name, &mut log)?;
+        part.abbreviation = abbreviation;
+        parts.push(part);
     }
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
     let (subtitles, footer) = credits(&root, &title);

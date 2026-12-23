@@ -121,6 +121,9 @@ pub struct StaffNotes<'a> {
     pub events: Vec<&'a Event>,
     pub width: f32,
     pub left: f32,
+    /// Events of this staff beamed to notes of another staff, and whether their stems go up.
+    /// Their stems and beams are drawn by the caller, which sees both staves.
+    pub crossed: Vec<(&'a Event, bool)>,
 }
 
 /// An event's head and stem ends, for curves drawn across measures.
@@ -171,17 +174,20 @@ fn place<'a>(staff: &StaffNotes<'a>) -> Vec<Placed<'a>> {
             None => true,
         };
         if let Some(p) = placed.get_mut(i) {
-            p.up = up;
+            p.up = staff.crossed.iter().find(|c| std::ptr::eq(c.0, p.event)).map_or(up, |c| c.1);
         }
     }
     placed
 }
 
 /// Index runs of the events that share a primary beam.
-fn beam_groups(placed: &[Placed]) -> Vec<Vec<usize>> {
+fn beam_groups(placed: &[Placed], crossed: &[(&Event, bool)]) -> Vec<Vec<usize>> {
     let mut open: BTreeMap<(&str, bool), Vec<usize>> = BTreeMap::new();
     let mut groups = Vec::new();
     for (i, p) in placed.iter().enumerate() {
+        if crossed.iter().any(|c| std::ptr::eq(c.0, p.event)) {
+            continue;
+        }
         let Some(beam) = p.event.beams.iter().find(|b| b.number == 1) else { continue };
         let key = (p.event.voice.as_str(), p.event.grace);
         if beam.kind == "begin" {
@@ -469,7 +475,7 @@ fn lyrics(p: &Placed, baseline: f32, out: &mut Vec<Item>) {
 pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>, rests: &mut Vec<(&'a Event, f32, f32)>) -> Vec<Anchored<'a>> {
     let mut placed = place(staff);
     let mut ends = BTreeMap::new();
-    let beams = beam_groups(&placed);
+    let beams = beam_groups(&placed, &staff.crossed);
     for group in &beams {
         draw_beam(&mut placed, group, staff.top, &mut ends, out);
     }
@@ -488,7 +494,9 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         ledgers(p, staff.top, out);
         let mut drawn = Vec::new();
         let points = heads(p, staff.top, out, &mut drawn);
-        stem(p, staff.top, ends.get(&i).copied(), out);
+        if !staff.crossed.iter().any(|c| std::ptr::eq(c.0, p.event)) {
+            stem(p, staff.top, ends.get(&i).copied(), out);
+        }
         articulations(p, staff.top, out);
         // The slur end sits on the side away from the stem.
         let y = y_of(staff.top, if p.up { p.low() } else { p.high() }) + if p.up { 0.8 } else { -0.8 };
