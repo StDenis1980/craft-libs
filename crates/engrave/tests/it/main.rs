@@ -146,9 +146,9 @@ fn each_head_names_its_note_and_sits_where_its_pitch_puts_it() {
     let score = score(&bar, 1);
     let pages = engrave(&score, &Options::default()).unwrap();
     let heads = &pages[0].heads;
-    assert_eq!(heads.iter().map(|h| h.note.note).collect::<std::collections::BTreeSet<_>>().len(), 3);
+    assert_eq!(heads.iter().map(|h| h.note.note).collect::<std::collections::BTreeSet<_>>().len(), 4, "the rest has one too");
     let at = |index| heads.iter().find(|h| h.note.note == index).unwrap();
     // C, then G a fifth above in the same column, then E further on and between them.
-    assert!(at(1).y < at(2).y && at(2).y < at(0).y);
-    assert!(at(2).x > at(0).x);
+    assert!(at(1).y < at(3).y && at(3).y < at(0).y);
+    assert!(at(3).x > at(2).x && at(2).x > at(0).x);
 }
