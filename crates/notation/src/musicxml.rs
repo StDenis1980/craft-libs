@@ -140,6 +140,8 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
     for mark in el.elements() {
         match mark.name.as_str() {
             "slur" => event.slurs.push(span(mark, mark.attr("type").unwrap_or_default().to_string())),
+            "slide" | "glissando" => event.slides.push(span(mark, mark.attr("type").unwrap_or_default().to_string())),
+            "arpeggiate" => event.arpeggio = true,
             "tied" => match mark.attr("type") {
                 Some("start") => note.tie_start = true,
                 Some("stop") => note.tie_stop = true,
@@ -178,6 +180,8 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
         cue: el.child("cue").is_some(),
         hidden: el.attr("print-object") == Some("no"),
         slurs: Vec::new(),
+        slides: Vec::new(),
+        arpeggio: false,
         beams: Vec::new(),
         articulations: Vec::new(),
         lyrics: Vec::new(),
@@ -266,7 +270,12 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
             "clef" => (clef(child), child.attr("number").or(Some("1"))),
             "transpose" => (transpose(child), child.attr("number")),
             // Staff size is page layout; anything else (tablature tuning, line count) is content.
-            "staff-details" if child.elements().all(|e| e.name == "staff-size") => (staff_size(child), child.attr("number")),
+            "staff-details" if child.elements().all(plain_detail) => match staff_size(child) {
+                Some(size) => (Some(size), child.attr("number")),
+                // Five lines and no size is the usual staff.
+                None if child.child("staff-size").is_none() => continue,
+                None => (None, None),
+            },
             other => {
                 log.skip(other);
                 continue;
@@ -278,6 +287,17 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
         }
     }
     Ok(())
+}
+
+/// A layout distance, which the file gives in tenths of a staff space.
+fn distance(el: &El, name: &str) -> Option<f32> {
+    let spaces = text(el, name)?.parse::<f32>().ok()? / 10.0;
+    (0.0..=100.0).contains(&spaces).then_some(spaces)
+}
+
+/// Whether a staff detail asks for nothing beyond the size of the usual five lines.
+fn plain_detail(el: &El) -> bool {
+    el.name == "staff-size" || (el.name == "staff-lines" && el.text().trim() == "5")
 }
 
 fn staff_size(el: &El) -> Option<ChangeKind> {
@@ -296,7 +316,12 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
             })),
             "words" | "rehearsal" => {
                 let bold = mark.name == "rehearsal" || mark.attr("font-weight") == Some("bold");
-                kinds.push(DirectionKind::Text { text: mark.text().into_owned(), bold });
+                kinds.push(DirectionKind::Text {
+                    text: mark.text().into_owned(),
+                    bold,
+                    boxed: mark.name == "rehearsal",
+                    below: el.attr("placement") == Some("below"),
+                });
             }
             "pedal" => {
                 let line = mark.attr("line") == Some("yes");
@@ -412,6 +437,16 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
             "print" => {
                 measure.new_page |= child.attr("new-page") == Some("yes");
                 measure.new_system |= child.attr("new-system") == Some("yes");
+                if let Some(layout) = child.child("system-layout") {
+                    measure.system_distance = distance(layout, "system-distance").or(measure.system_distance);
+                    measure.top_system_distance = distance(layout, "top-system-distance").or(measure.top_system_distance);
+                }
+                for layout in child.children("staff-layout").take(16) {
+                    if let Some(space) = distance(layout, "staff-distance") {
+                        let staff = layout.attr("number").and_then(|n| n.parse().ok()).unwrap_or(1);
+                        measure.staff_distances.push((staff, space));
+                    }
+                }
             }
             "sound" => {}
             other => log.skip(other),

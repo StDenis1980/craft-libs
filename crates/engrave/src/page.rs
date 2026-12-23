@@ -41,6 +41,8 @@ struct Carry {
     states: Vec<State>,
     ties: HashMap<(usize, u8, i32), Open>,
     slurs: HashMap<(usize, String, u8), Open>,
+    /// Open slides by part and number: a slide may end on the other staff.
+    slides: HashMap<(usize, u8), Open>,
     wedges: HashMap<usize, (Open, bool)>,
     pedals: BTreeMap<usize, PedalLine>,
     /// Open octave lines by part and staff; `y` is kept from the system's top between lines.
@@ -99,7 +101,9 @@ struct Layout<'a> {
     /// Top of each staff below the system's top, in part then staff order.
     staves: Staves,
     height: f32,
+    /// The room for part names: in full before the first system, short before the others.
     indent: f32,
+    later_indent: f32,
 }
 
 struct Staff {
@@ -325,6 +329,32 @@ fn staff_offsets(score: &Score) -> Result<(Staves, f32), Error> {
     Ok((staves, y))
 }
 
+/// The top of each staff below the top of the system that starts at measure `index`: as far
+/// apart as the file puts them, and the usual distance where it says nothing.
+fn system_offsets(score: &Score, staves: &[Staff], index: usize) -> Vec<f32> {
+    let mut offsets: Vec<f32> = Vec::with_capacity(staves.len());
+    let mut above: Option<&Staff> = None;
+    for staff in staves {
+        let asked = score.parts.get(staff.part).and_then(|p| p.measures.get(index));
+        let asked = asked.and_then(|m| m.staff_distances.iter().find(|d| d.0 == staff.number));
+        let offset = match (above, offsets.last()) {
+            (Some(above), Some(&top)) => match asked {
+                Some(&(_, space)) => top + 4.0 * above.size + space,
+                None => top + staff.offset - above.offset,
+            },
+            _ => staff.offset,
+        };
+        offsets.push(offset);
+        above = Some(staff);
+    }
+    offsets
+}
+
+/// What the file says about a system's place: what `read` finds in any part's first measure.
+fn placed(score: &Score, index: usize, read: impl Fn(&Measure) -> Option<f32>) -> Option<f32> {
+    score.parts.iter().filter_map(|p| p.measures.get(index)).find_map(read)
+}
+
 fn key_positions(fifths: i8, clef: Clef) -> Vec<(char, i32)> {
     // Treble positions of sharps F C G D A E B and flats B E A D G C F.
     const SHARPS: [i32; 7] = [8, 5, 9, 6, 3, 7, 4];
@@ -422,6 +452,11 @@ impl Layout<'_> {
         self.height.max(lowest - highest + 4.0 + self.options.system_distance)
     }
 
+    /// Where the staves of system `number` begin.
+    fn left(&self, number: usize) -> f32 {
+        self.options.margin + if number == 0 { self.indent } else { self.later_indent }
+    }
+
     fn right(&self) -> f32 {
         self.options.width - self.options.margin
     }
@@ -433,7 +468,7 @@ impl Layout<'_> {
     }
 
     fn join_curves(&self, anchored: &[Anchored], part: usize, slot: Slot, carry: &mut Carry, sheet: &mut Sheet) {
-        let bounds = (self.options.margin + self.indent, self.right());
+        let bounds = (self.left(slot.system), self.right());
         for a in anchored {
             for (pitch, point) in &a.points {
                 let key = (part, a.event.staff, pitch_key(*pitch));
@@ -446,6 +481,27 @@ impl Layout<'_> {
                 if note.is_some_and(|n| n.tie_start) {
                     carry.ties.insert(key, Open { point: *point, system: slot.system });
                 }
+            }
+            for slide in &a.event.slides {
+                let key = (part, slide.number);
+                // Between the heads, a little clear of both.
+                let Some(at) = a.points.first().map(|p| p.1) else { continue };
+                if slide.kind == "start" {
+                    carry.slides.insert(key, Open { point: at, system: slot.system });
+                } else if slide.kind == "stop"
+                    && let Some(from) = carry.slides.remove(&key)
+                {
+                    let (x1, y1, x2, y2) = (from.point.x + 0.8, from.point.y, at.x - 0.8, at.y);
+                    if from.system == slot.system {
+                        sheet.items.push(Item::Line { x1, y1, x2: x2.max(x1), y2, width: 0.14 });
+                    } else {
+                        sheet.earlier.push(Item::Line { x1, y1, x2: bounds.1, y2: y1, width: 0.14 });
+                        sheet.items.push(Item::Line { x1: bounds.0.min(x2), y1: y2, x2, y2, width: 0.14 });
+                    }
+                }
+            }
+            if a.event.arpeggio {
+                arpeggio(a, &mut sheet.items);
             }
             for slur in &a.event.slurs {
                 let key = (part, a.event.voice.clone(), slur.number);
@@ -473,7 +529,7 @@ impl Layout<'_> {
             let before = state.fifths;
             apply(state, &change.kind);
             match &change.kind {
-                ChangeKind::Key { fifths, .. } if slot.index > 0 && *fifths != before && slot.x > self.options.margin + self.indent + 0.1 => {
+                ChangeKind::Key { fifths, .. } if slot.index > 0 && *fifths != before && slot.x > self.left(slot.system) + 0.1 => {
                     lead_x += if *fifths == 0 {
                         // Back to no signs: naturals say which ones stop.
                         draw_naturals(before, state.clef, lead_x, top, &mut sheet.items)
@@ -577,10 +633,23 @@ impl Layout<'_> {
                     let width = name.chars().count() as f32 * 1.4;
                     dynamic(name, x, clear(drawn, x, top + 4.0 * size + 2.8, width, 1.0, 0.5, false), out);
                 }
-                DirectionKind::Text { text, bold } => {
-                    let y = if measure.harmonies.is_empty() { top - 1.6 } else { top - 4.4 };
-                    let size = if *bold { 2.0 } else { 1.7 };
-                    let y = clear(drawn, x, y, text.chars().count() as f32 * 0.5 * size, 0.75 * size, 0.2 * size, true);
+                DirectionKind::Text { text, bold, boxed, below } => {
+                    // Words of a small staff are small too, but stay readable.
+                    let scale = size.max(0.7);
+                    let y = match (below, measure.harmonies.is_empty()) {
+                        (true, _) => top + 4.0 * size + 2.6,
+                        (false, true) => top - 1.6,
+                        (false, false) => top - 4.4,
+                    };
+                    let size = scale * if *bold { 2.0 } else { 1.7 };
+                    let width = text.chars().count() as f32 * 0.55 * size;
+                    let y = clear(drawn, x, y, width, 0.75 * size, 0.2 * size, !*below);
+                    if *boxed {
+                        let (left, right, up, down) = (x - 0.5, x + width + 0.5, y - size, y + 0.5);
+                        for (x1, y1, x2, y2) in [(left, up, right, up), (right, up, right, down), (right, down, left, down), (left, down, left, up)] {
+                            out.push(Item::Line { x1, y1, x2, y2, width: 0.16 });
+                        }
+                    }
                     out.push(Item::Text { x, y, size, anchor: Anchor::Start, bold: *bold, italic: !*bold, text: text.clone() });
                 }
                 DirectionKind::Tempo { beat, dots, per_minute } => {
@@ -617,7 +686,7 @@ impl Layout<'_> {
                     let point = Point { x, y: top + 4.0 * size + 2.5, stem_up: true };
                     if kind == "stop" {
                         if let Some((from, grows)) = carry.wedges.remove(&p) {
-                            hairpin(from, point, slot.system, grows, self.options.margin + self.indent, out);
+                            hairpin(from, point, slot.system, grows, self.left(slot.system), out);
                         }
                     } else {
                         carry.wedges.insert(p, (Open { point, system: slot.system }, kind == "crescendo"));
@@ -659,6 +728,23 @@ impl Layout<'_> {
             }
         }
         volta(first, slot.x, right, top - 4.5, out);
+    }
+}
+
+/// The wavy line before a rolled chord.
+fn arpeggio(chord: &Anchored, out: &mut Vec<Item>) {
+    let Some(x) = chord.heads.iter().map(|h| h.1).reduce(f32::min) else { return };
+    let top = chord.heads.iter().map(|h| h.2).fold(f32::MAX, f32::min) - 0.5;
+    let bottom = chord.heads.iter().map(|h| h.2).fold(f32::MIN, f32::max) + 0.5;
+    // Left of the head and of an accidental.
+    let x = x - if chord.event.notes.iter().any(|n| n.accidental.is_some()) { 2.4 } else { 1.2 };
+    let mut y = top;
+    let mut side = 0.25;
+    while y < bottom {
+        let next = (y + 0.5).min(bottom);
+        out.push(Item::Line { x1: x - side, y1: y, x2: x + side, y2: next, width: 0.14 });
+        side = -side;
+        y = next;
     }
 }
 
@@ -755,17 +841,25 @@ fn volta(measure: &Measure, left: f32, right: f32, y: f32, out: &mut Vec<Item>) 
     }
 }
 
-fn name_width(part: &Part) -> f32 {
-    part.name.chars().count().min(24) as f32 * 0.85
+fn name_width(name: &str) -> f32 {
+    name.chars().count().min(24) as f32 * 0.85
+}
+
+/// What a part is called before the lines after the first.
+fn short_name(part: &Part) -> String {
+    if part.abbreviation.is_empty() { part.name.chars().take(3).collect::<String>() + "." } else { part.abbreviation.chars().take(12).collect() }
 }
 
 /// How much wider than the page a line the file asks for may be before it is split.
 const SQUEEZE: f32 = 1.25;
+/// The same for a file that also places its systems: its program fitted them, so its lines
+/// are kept unless they would be unreadable.
+const PLACED_SQUEEZE: f32 = 1.8;
 
 /// Which measures go on each system: the file's own line breaks, and as many as fit in a
 /// file without them. A line of the file that is too long for the page is split evenly.
 fn break_systems(layout: &Layout, spacings: &[Spacing]) -> Vec<Vec<usize>> {
-    let room = layout.right() - layout.options.margin - layout.indent - 8.0;
+    let room = layout.right() - layout.left(1) - 8.0;
     let widths: Vec<f32> = spacings.iter().map(|s| s.notes + s.lead).collect();
     let all: Vec<usize> = (0..spacings.len()).collect();
     let mut systems = Vec::new();
@@ -773,7 +867,8 @@ fn break_systems(layout: &Layout, spacings: &[Spacing]) -> Vec<Vec<usize>> {
         if asked.len() == all.len() {
             systems.extend(fill(asked, &widths, room));
         } else {
-            systems.extend(split_evenly(asked, &widths, room * SQUEEZE));
+            let fitted = asked.iter().any(|i| placed(layout.score, *i, |m| m.system_distance.or(m.top_system_distance)).is_some());
+            systems.extend(split_evenly(asked, &widths, room * if fitted { PLACED_SQUEEZE } else { SQUEEZE }));
         }
     }
     systems
@@ -820,10 +915,9 @@ fn starts(score: &Score, index: usize, test: impl Fn(&Measure) -> bool) -> bool 
 
 impl Layout<'_> {
     /// Staff lines to `end`, clefs, key, names and the line joining the staves.
-    fn system_start(&self, top: f32, system: usize, end: f32, carry: &Carry, out: &mut Vec<Item>) {
-        let left = self.options.margin + self.indent;
-        let tops: Vec<f32> = self.staves.iter().map(|s| top + s.offset).collect();
-        for (staff, y) in self.staves.iter().zip(&tops) {
+    fn system_start(&self, tops: &[f32], system: usize, end: f32, carry: &Carry, out: &mut Vec<Item>) {
+        let left = self.left(system);
+        for (staff, y) in self.staves.iter().zip(tops) {
             for line in 0..5 {
                 let y = y + line as f32 * staff.size;
                 out.push(Item::Line { x1: left, y1: y, x2: end, y2: y, width: 0.1 * staff.size });
@@ -841,18 +935,14 @@ impl Layout<'_> {
             if number != 1 {
                 continue;
             }
-            let middle = y + if part.staves > 1 { 2.0 + STAFF_GAP / 2.0 } else { 2.0 };
+            // From this staff down to the part's last one.
+            let below = self.staves.iter().zip(tops).filter(|(s, _)| s.part == p).map(|(s, t)| t + 4.0 * s.size).fold(*y + 4.0, f32::max);
+            let middle = (y + below) / 2.0 - if part.staves > 1 { 0.0 } else { 4.0 * (size - 1.0) / 2.0 };
             if part.staves > 1 {
-                let height = STAFF_GAP * f32::from(part.staves - 1) + 4.0;
+                let height = below - y;
                 out.push(Item::Glyph { x: left - 1.4, y: y + height, code: glyph::BRACE, scale: height / 4.0 });
             }
-            let name = if system == 0 {
-                part.name.clone()
-            } else if part.abbreviation.is_empty() {
-                part.name.chars().take(3).collect::<String>() + "."
-            } else {
-                part.abbreviation.chars().take(12).collect()
-            };
+            let name = if system == 0 { part.name.clone() } else { short_name(part) };
             if self.score.parts.len() > 1 {
                 out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
             }
@@ -861,7 +951,7 @@ impl Layout<'_> {
 
     /// One line of music: `line.measures` justified across the page.
     fn system(&self, line: Line, carry: &mut Carry, sheet: &mut Sheet) {
-        let mut x = self.options.margin + self.indent + self.prefix(carry, line.number == 0);
+        let mut x = self.left(line.number) + self.prefix(carry, line.number == 0);
         let found = || line.measures.iter().filter_map(|i| line.spacings.get(*i));
         let notes: f32 = found().map(|s| s.notes).sum();
         let leads: f32 = found().map(|s| s.lead).sum();
@@ -876,8 +966,8 @@ impl Layout<'_> {
         } else {
             (1.0, (x + leads + notes + announced).min(self.right()))
         };
-        self.system_start(line.top, line.number, end, carry, &mut sheet.items);
-        let tops: Vec<f32> = self.staves.iter().map(|s| line.top + s.offset).collect();
+        let tops: Vec<f32> = line.offsets.iter().map(|o| line.top + o).collect();
+        self.system_start(&tops, line.number, end, carry, &mut sheet.items);
         if line.number == 0 {
             self.first_meter(&tops, &mut sheet.items);
         }
@@ -928,7 +1018,7 @@ impl Layout<'_> {
             && *first > 0
         {
             let text = self.score.parts.first().and_then(|p| p.measures.get(*first)).map_or(String::new(), |m| m.number.clone());
-            let x = self.options.margin + self.indent;
+            let x = self.left(line.number);
             sheet.items.push(Item::Text { x, y: top - 1.0, size: 1.3, anchor: Anchor::Start, bold: false, italic: true, text });
         }
     }
@@ -960,7 +1050,7 @@ impl Layout<'_> {
                         .max()
                         .unwrap_or(0)
                 });
-                let x = (self.options.margin + self.indent) / size + 4.2 + f32::from(keys);
+                let x = self.left(0) / size + 4.2 + f32::from(keys);
                 sized(*top, size, out, |at, out| draw_meter(beats, beat_type, x, at, out));
             }
         }
@@ -973,6 +1063,8 @@ struct Line<'a> {
     measures: &'a [usize],
     spacings: &'a [Spacing],
     top: f32,
+    /// The top of each staff below `top`.
+    offsets: &'a [f32],
     justify: bool,
 }
 
@@ -1016,6 +1108,11 @@ fn page_marks(score: &Score, options: &Options, number: usize, out: &mut Vec<Ite
     }
 }
 
+/// From a system's top to the bottom line of its last staff, at the usual distances.
+fn depth_of(staves: &[Staff]) -> f32 {
+    staves.last().map_or(0.0, |s| s.offset + 4.0 * s.size)
+}
+
 /// The most extra room a page puts between two systems to reach its foot.
 const MAX_SPREAD: f32 = 12.0;
 
@@ -1031,8 +1128,10 @@ fn prepare<'a>(score: &'a Score, options: &'a Options) -> Result<(Layout<'a>, Ve
     }
     let (staves, height) = staff_offsets(score)?;
     // A score for one part needs no name before its lines.
-    let indent = if score.parts.len() > 1 { score.parts.iter().map(name_width).fold(0.0, f32::max) + 3.0 } else { 0.0 };
-    let layout = Layout { score, options, staves, height, indent };
+    let indent = if score.parts.len() > 1 { score.parts.iter().map(|p| name_width(&p.name)).fold(0.0, f32::max) + 3.0 } else { 0.0 };
+    let short = score.parts.iter().map(|p| name_width(&short_name(p))).fold(0.0, f32::max) + 3.0;
+    let later_indent = if score.parts.len() > 1 { short.min(indent) } else { 0.0 };
+    let layout = Layout { score, options, staves, height, indent, later_indent };
     let spacings: Vec<Spacing> = (0..measures).map(|i| space(score, i)).collect();
     Ok((layout, spacings))
 }
@@ -1050,7 +1149,8 @@ pub fn engrave_strip(score: &Score, options: &Options) -> Result<(Page, Options)
     let layout = Layout { options: &wide, ..measured };
     let members: Vec<usize> = (0..spacings.len()).collect();
     let mut sheet = Sheet::default();
-    let line = Line { number: 0, measures: &members, spacings: &spacings, top: options.margin, justify: true };
+    let offsets: Vec<f32> = layout.staves.iter().map(|s| s.offset).collect();
+    let line = Line { number: 0, measures: &members, spacings: &spacings, top: options.margin, offsets: &offsets, justify: true };
     layout.system(line, &mut carry, &mut sheet);
     let mut items = sheet.earlier;
     items.append(&mut sheet.items);
@@ -1069,35 +1169,62 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let mut title = Sheet::default();
     let first = options.margin + titles(score, options, &mut title.items);
     let bottom = options.height - options.margin - score.footer.len() as f32 * 1.6;
-    // Which systems share a page, then where they sit on it.
+    // Which systems share a page, and where each sits on it.
     let advance = layout.advance();
-    let mut filled: Vec<Vec<usize>> = vec![Vec::new()];
-    let mut y = first;
+    let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m.first().copied().unwrap_or(0))).collect();
+    // From a system's top to the bottom line of its last staff.
+    let size = layout.staves.last().map_or(1.0, |s| s.size);
+    let depth = |number: usize| offsets.get(number).and_then(|o| o.last()).map_or(0.0, |o| o + 4.0 * size);
+    let usual = layout.height - depth_of(&layout.staves);
+    let mut filled: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
     for (number, members) in systems.iter().enumerate() {
-        // The file's page break is kept only on a page full enough not to look cut short.
+        let start = members.first().copied().unwrap_or(0);
+        let page = filled.len() - 1;
+        let top_of_page = if page == 0 { first } else { options.margin };
+        let asked = placed(score, start, |m| m.system_distance);
+        let below = filled.last().and_then(|p| p.last()).map(|&(before, top)| match asked {
+            Some(space) => top + depth(before) + space - HEAD_ROOM,
+            None => top + advance.max(depth(before) + usual),
+        });
+        let y = below.unwrap_or(top_of_page);
+        // The file's page break is kept only on a page full enough not to look cut short,
+        // unless the file also says where its systems go.
+        let spaced = asked.is_some() || placed(score, start, |m| m.top_system_distance).is_some();
         let full = y - options.margin > 0.55 * (options.height - 2.0 * options.margin);
-        let asked = full && members.first().is_some_and(|i| starts(score, *i, |m| m.new_page));
-        if (asked || y + layout.height > bottom) && filled.last().is_some_and(|p| !p.is_empty()) {
+        let broken = (full || spaced) && starts(score, start, |m| m.new_page);
+        // A placed system may reach a little into the foot margin, as glyph sizes differ a
+        // little between programs; its page is still the file's.
+        let fits = y + depth(number) + if spaced { -options.margin / 2.0 } else { usual } <= bottom;
+        if below.is_some() && (broken || !fits) {
             filled.push(Vec::new());
-            y = options.margin;
         }
+        let top = match filled.last().and_then(|p| p.last()) {
+            Some(_) => y,
+            None => {
+                let top = if filled.len() == 1 { first } else { options.margin };
+                let asked = placed(score, start, |m| m.top_system_distance);
+                asked.map_or(top, |space| (options.margin + space - HEAD_ROOM).max(if filled.len() == 1 { first - 3.0 } else { 0.0 }))
+            }
+        };
         if let Some(page) = filled.last_mut() {
-            page.push(number);
+            page.push((number, top));
         }
-        y += advance;
     }
     let mut pages: Vec<Page> = Vec::new();
     let mut sheet = title;
     for (index, numbers) in filled.iter().enumerate() {
-        let top = if index == 0 { first } else { options.margin };
-        // A page that is not the last spreads its systems down to the foot.
+        // A page that is not the last spreads its systems down to the foot, where the file
+        // leaves their places open.
         let gaps = numbers.len().saturating_sub(1) as f32;
-        let spare = bottom - top - layout.height - gaps * advance;
-        let spread = if index + 1 < filled.len() && gaps > 0.0 { (spare / gaps).clamp(0.0, MAX_SPREAD) } else { 0.0 };
-        for (row, &number) in numbers.iter().enumerate() {
-            let Some(members) = systems.get(number) else { continue };
-            let top = top + row as f32 * (advance + spread);
-            let line = Line { number, measures: members, spacings: &spacings, top, justify: number + 1 < systems.len() };
+        let free = numbers.iter().all(|&(n, _)| {
+            systems.get(n).and_then(|m| m.first()).is_some_and(|i| placed(score, *i, |m| m.system_distance.or(m.top_system_distance)).is_none())
+        });
+        let spare = numbers.last().map_or(0.0, |&(n, top)| bottom - top - depth(n) - usual);
+        let spread = if free && index + 1 < filled.len() && gaps > 0.0 { (spare / gaps).clamp(0.0, MAX_SPREAD) } else { 0.0 };
+        for (row, &(number, top)) in numbers.iter().enumerate() {
+            let (Some(members), Some(offsets)) = (systems.get(number), offsets.get(number)) else { continue };
+            let top = top + row as f32 * spread;
+            let line = Line { number, measures: members, spacings: &spacings, top, offsets, justify: number + 1 < systems.len() };
             layout.system(line, &mut carry, &mut sheet);
             // The first half of a curve broken here belongs to the line before.
             let halves = std::mem::take(&mut sheet.earlier);

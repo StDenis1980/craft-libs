@@ -179,7 +179,7 @@ fn a_small_staff_has_its_lines_closer_together() {
         lines.truncate(2);
         lines[1] - lines[0]
     };
-    let small = r#"<attributes><staff-details><staff-size scaling="55">55</staff-size></staff-details></attributes>"#;
+    let small = r#"<attributes><staff-details><staff-lines>5</staff-lines><staff-size scaling="55">55</staff-size></staff-details></attributes>"#;
     assert!(gap(small) < 0.6 * gap(""));
 }
 
@@ -208,4 +208,18 @@ fn a_word_over_a_tempo_mark_is_not_printed_on_it() {
     };
     assert!((y("Adagio") - y("= 66")).abs() > 1.0);
     assert_eq!(glyphs(&pages, '\u{ECA3}').len(), 1, "the tempo counts halves");
+}
+
+#[test]
+fn staves_stand_as_far_apart_as_the_file_says() {
+    let piano = |print: &str| {
+        let note = |staff: u8| {
+            format!("<note><pitch><step>C</step><octave>4</octave></pitch><duration>1024</duration><type>whole</type><staff>{staff}</staff></note>")
+        };
+        let bar = format!("{print}<attributes><staves>2</staves></attributes>{}<backup><duration>1024</duration></backup>{}", note(1), note(2));
+        let heads = glyphs(&pages_of(&bar, 1), '\u{E0A2}');
+        heads[1].1 - heads[0].1
+    };
+    let far = r#"<print><staff-layout number="2"><staff-distance>150</staff-distance></staff-layout></print>"#;
+    assert!(piano(far) > piano("") + 5.0);
 }

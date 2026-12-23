@@ -49,6 +49,12 @@ pub struct Measure {
     pub new_system: bool,
     /// The file starts a new page here.
     pub new_page: bool,
+    /// Where the file puts the system that starts here, in staff spaces: below the system
+    /// above, or below the top margin for the first on a page.
+    pub system_distance: Option<f32>,
+    pub top_system_distance: Option<f32>,
+    /// The room above a staff of this part on that system, by staff number.
+    pub staff_distances: Vec<(u8, f32)>,
     pub changes: Vec<Change>,
     /// Notes and rests in file order. Voices overlap; sort by [`Event::onset`] as needed.
     pub events: Vec<Event>,
@@ -197,6 +203,10 @@ pub struct Event {
     /// Takes its time but is not printed (`print-object="no"`).
     pub hidden: bool,
     pub slurs: Vec<Span>,
+    /// Straight lines to another note, "start" or "stop".
+    pub slides: Vec<Span>,
+    /// The chord is rolled, shown by a wavy line before it.
+    pub arpeggio: bool,
     pub beams: Vec<Span>,
     /// MusicXML names: "staccato", "accent", "fermata"…
     pub articulations: Vec<String>,
@@ -218,6 +228,10 @@ pub enum DirectionKind {
     Text {
         text: String,
         bold: bool,
+        /// Framed, as a rehearsal mark is.
+        boxed: bool,
+        /// The file puts it under the staff.
+        below: bool,
     },
     Tempo {
         beat: NoteValue,
