@@ -370,7 +370,7 @@ fn articulations(p: &Placed, top: f32, out: &mut Vec<Item>) {
     let above = !p.up;
     let mut step = 0.0;
     for name in &p.event.articulations {
-        let high = matches!(name.as_str(), "fermata" | "breath-mark" | "strong-accent");
+        let high = matches!(name.as_str(), "fermata" | "breath-mark" | "strong-accent" | "trill-mark" | "turn" | "inverted-mordent" | "mordent");
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
             y_of(top, p.high().max(8)) - 1.2 - step

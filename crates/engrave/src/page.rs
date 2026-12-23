@@ -616,34 +616,48 @@ impl Layout<'_> {
 
     fn directions(&self, slot: Slot, spacing: &Spacing, p: usize, (tops, from): (&[f32], usize), carry: &mut Carry, out: &mut Vec<Item>) {
         let Some(measure) = self.score.parts.get(p).and_then(|part| part.measures.get(slot.index)) else { return };
+        // The staff's top, size and number, and the bottom line of the staff above it.
         let row = |staff: Option<u8>| {
             let number = staff.unwrap_or(1);
-            self.staves.iter().zip(tops).find(|(s, _)| s.part == p && s.number == number).map(|(s, t)| (*t, s.size, s.number))
+            let at = self.staves.iter().position(|s| s.part == p && s.number == number)?;
+            let (found, top) = (self.staves.get(at)?, *tops.get(at)?);
+            let above = at.checked_sub(1).and_then(|i| Some(tops.get(i)? + 4.0 * self.staves.get(i)?.size));
+            Some((top, found.size, found.number, above.unwrap_or(f32::MIN)))
         };
         // In time order: a file may write a later mark, such as a pedal release, first.
         let mut directions: Vec<_> = measure.directions.iter().collect();
         directions.sort_by_key(|d| d.onset);
         for direction in directions {
-            let Some((top, size, staff)) = row(direction.staff) else { continue };
+            let Some((top, size, staff, ceiling)) = row(direction.staff) else { continue };
+            // Marks of a small staff are small too, but stay readable.
+            let scale = size.max(0.7);
             let x = slot.note_x(spacing, direction.onset);
             // What this measure has drawn so far, which a new mark must not lie on.
             let drawn = out.get(from..).unwrap_or_default();
             match &direction.kind {
                 DirectionKind::Dynamic(name) => {
-                    let width = name.chars().count() as f32 * 1.4;
-                    dynamic(name, x, clear(drawn, x, top + 4.0 * size + 2.8, width, 1.0, 0.5, false), out);
+                    let width = name.chars().count() as f32 * 1.4 * scale;
+                    let y = clear(drawn, x, top + 4.0 * size + 2.8 * scale, width, scale, 0.5 * scale, false);
+                    dynamic(name, x, y, scale, out);
                 }
                 DirectionKind::Text { text, bold, boxed, below } => {
-                    // Words of a small staff are small too, but stay readable.
-                    let scale = size.max(0.7);
+                    // Words under the staff read on from a dynamic of the same moment: "pp dolce".
+                    let lead = measure.directions.iter().find_map(|d| match &d.kind {
+                        DirectionKind::Dynamic(name) if *below && d.onset == direction.onset && d.staff == direction.staff => {
+                            Some(name.chars().count() as f32 * 1.4 * scale + 0.8)
+                        }
+                        _ => None,
+                    });
+                    let x = x + lead.unwrap_or(0.0);
                     let y = match (below, measure.harmonies.is_empty()) {
-                        (true, _) => top + 4.0 * size + 2.6,
-                        (false, true) => top - 1.6,
+                        (true, _) => top + 4.0 * size + if lead.is_some() { 2.8 * scale } else { 2.6 },
+                        (false, true) => top - 1.6 * scale,
                         (false, false) => top - 4.4,
                     };
                     let size = scale * if *bold { 2.0 } else { 1.7 };
                     let width = text.chars().count() as f32 * 0.55 * size;
-                    let y = clear(drawn, x, y, width, 0.75 * size, 0.2 * size, !*below);
+                    // Words moved off the notes stay out of the staff above.
+                    let y = clear(drawn, x, y, width, 0.75 * size, 0.2 * size, !*below).max(ceiling + 0.75 * size + 0.2);
                     if *boxed {
                         let (left, right, up, down) = (x - 0.5, x + width + 0.5, y - size, y + 0.5);
                         for (x1, y1, x2, y2) in [(left, up, right, up), (right, up, right, down), (right, down, left, down), (left, down, left, up)] {
@@ -655,12 +669,13 @@ impl Layout<'_> {
                 DirectionKind::Tempo { beat, dots, per_minute } => {
                     let text = format!("= {per_minute}");
                     let lead = if *dots > 0 { 1.7 } else { 1.2 };
-                    let y = clear(drawn, x, top - 4.2, lead + text.chars().count() as f32 * 0.85, 2.4, 0.4, true);
-                    out.push(Item::Glyph { x, y, code: glyph::metronome(*beat), scale: 0.7 });
+                    let width = lead + text.chars().count() as f32 * 0.85;
+                    let y = clear(drawn, x, top - 4.2 * scale, width * scale, 2.4 * scale, 0.4, true).max(ceiling + 2.4 * scale);
+                    out.push(Item::Glyph { x, y, code: glyph::metronome(*beat), scale: 0.7 * scale });
                     if *dots > 0 {
-                        out.push(Item::Glyph { x: x + 1.0, y, code: glyph::METRONOME_DOT, scale: 0.7 });
+                        out.push(Item::Glyph { x: x + scale, y, code: glyph::METRONOME_DOT, scale: 0.7 * scale });
                     }
-                    out.push(Item::Text { x: x + lead, y, size: 1.7, anchor: Anchor::Start, bold: true, italic: false, text });
+                    out.push(Item::Text { x: x + lead * scale, y, size: 1.7 * scale, anchor: Anchor::Start, bold: true, italic: false, text });
                 }
                 DirectionKind::OctaveShift(0) => {
                     if let Some(line) = carry.octaves.remove(&(p, staff)) {
@@ -748,14 +763,14 @@ fn arpeggio(chord: &Anchored, out: &mut Vec<Item>) {
     }
 }
 
-fn dynamic(name: &str, x: f32, y: f32, out: &mut Vec<Item>) {
+fn dynamic(name: &str, x: f32, y: f32, scale: f32, out: &mut Vec<Item>) {
     match glyph::dynamic(name) {
         Some(codes) => {
             for (i, code) in codes.into_iter().take(6).enumerate() {
-                out.push(Item::Glyph { x: x + i as f32 * 1.4, y, code, scale: 1.0 });
+                out.push(Item::Glyph { x: x + i as f32 * 1.4 * scale, y, code, scale });
             }
         }
-        None => out.push(Item::Text { x, y, size: 1.7, anchor: Anchor::Start, bold: true, italic: true, text: name.to_string() }),
+        None => out.push(Item::Text { x, y, size: 1.7 * scale, anchor: Anchor::Start, bold: true, italic: true, text: name.to_string() }),
     }
 }
 

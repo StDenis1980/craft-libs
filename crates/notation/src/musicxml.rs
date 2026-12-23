@@ -149,6 +149,14 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
             },
             "articulations" => event.articulations.extend(mark.elements().map(|a| a.name.clone())),
             "fermata" => event.articulations.push("fermata".to_string()),
+            "ornaments" => {
+                for ornament in mark.elements() {
+                    match ornament.name.as_str() {
+                        "trill-mark" | "turn" | "mordent" | "inverted-mordent" => event.articulations.push(ornament.name.clone()),
+                        other => log.skip(other),
+                    }
+                }
+            }
             // The bracket is engraving; the ratio comes from `time-modification`.
             "tuplet" => {}
             other => log.skip(other),

@@ -101,6 +101,10 @@ pub fn articulation(name: &str, above: bool) -> Option<char> {
         "strong-accent" => pick('\u{E4AC}', '\u{E4AD}'),
         "fermata" => '\u{E4C0}',
         "breath-mark" => '\u{E4CE}',
+        "trill-mark" => '\u{E566}',
+        "turn" => '\u{E567}',
+        "inverted-mordent" => '\u{E56C}',
+        "mordent" => '\u{E56D}',
         _ => return None,
     })
 }
