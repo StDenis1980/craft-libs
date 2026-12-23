@@ -20,6 +20,8 @@ pub struct Score {
 pub struct Part {
     pub id: String,
     pub name: String,
+    /// The short name for the lines after the first; empty if the file gives none.
+    pub abbreviation: String,
     /// Number of staves, at least 1 (a piano has 2).
     pub staves: u8,
     pub measures: Vec<Measure>,
@@ -47,6 +49,12 @@ pub struct Measure {
     pub new_system: bool,
     /// The file starts a new page here.
     pub new_page: bool,
+    /// Where the file puts the system that starts here, in staff spaces: below the system
+    /// above, or below the top margin for the first on a page.
+    pub system_distance: Option<f32>,
+    pub top_system_distance: Option<f32>,
+    /// The room above a staff of this part on that system, by staff number.
+    pub staff_distances: Vec<(u8, f32)>,
     pub changes: Vec<Change>,
     /// Notes and rests in file order. Voices overlap; sort by [`Event::onset`] as needed.
     pub events: Vec<Event>,
@@ -66,6 +74,8 @@ pub struct Change {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChangeKind {
+    /// The size of a staff in percent of the normal one, as for a cue or solo line.
+    StaffSize(u16),
     /// `fifths` is the number of sharps (positive) or flats (negative).
     Key { fifths: i8, mode: Option<String> },
     /// `beats` keeps additive groups: 3+2/8 is `[3, 2]` over 8.
@@ -193,6 +203,10 @@ pub struct Event {
     /// Takes its time but is not printed (`print-object="no"`).
     pub hidden: bool,
     pub slurs: Vec<Span>,
+    /// Straight lines to another note, "start" or "stop".
+    pub slides: Vec<Span>,
+    /// The chord is rolled, shown by a wavy line before it.
+    pub arpeggio: bool,
     pub beams: Vec<Span>,
     /// MusicXML names: "staccato", "accent", "fermata"…
     pub articulations: Vec<String>,
@@ -214,6 +228,10 @@ pub enum DirectionKind {
     Text {
         text: String,
         bold: bool,
+        /// Framed, as a rehearsal mark is.
+        boxed: bool,
+        /// The file puts it under the staff.
+        below: bool,
     },
     Tempo {
         beat: NoteValue,
@@ -222,6 +240,9 @@ pub enum DirectionKind {
     },
     /// A hairpin: "crescendo", "diminuendo" or "stop".
     Wedge(String),
+    /// Notes written away from where they sound: `1` is an octave lower on the page (8va),
+    /// `-1` an octave higher (8vb), `2` and `-2` two octaves, `0` ends the line.
+    OctaveShift(i8),
     /// A sustain pedal mark: "start", "stop", "change"…
     Pedal {
         mark: String,

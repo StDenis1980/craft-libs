@@ -126,6 +126,36 @@ impl NoteXml {
         self.changed |= self.children.len() != before;
     }
 
+    /// Puts `lyric` in place of the first verse's syllable, leaving other verses.
+    pub fn sing(&mut self, lyric: Option<String>) {
+        let first = |c: &Child| {
+            let tag = c.xml.split('>').next().unwrap_or_default();
+            c.name == "lyric" && (!tag.contains("number=") || tag.contains("number=\"1\""))
+        };
+        let at = self.children.iter().position(first);
+        match (at, lyric) {
+            (Some(at), Some(xml)) => {
+                if let Some(child) = self.children.get_mut(at) {
+                    self.changed |= child.xml != xml;
+                    child.xml = xml;
+                }
+            }
+            (Some(at), None) => {
+                self.children.remove(at);
+                self.changed = true;
+            }
+            (None, Some(xml)) => {
+                // Before the other verses, `play` and `listen`.
+                let after = self.children.iter().position(|c| matches!(c.name.as_str(), "lyric" | "play" | "listen"));
+                let at = after.unwrap_or(self.children.len());
+                let lead = self.children.get(at.saturating_sub(1)).map(|c| c.lead.clone()).unwrap_or_default();
+                self.children.insert(at, Child { lead, name: "lyric".into(), xml });
+                self.changed = true;
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Replaces the first child of this name, or adds one where MusicXML wants it.
     pub fn set(&mut self, name: &str, xml: String) {
         self.changed = true;
@@ -189,6 +219,16 @@ impl NoteXml {
         });
     }
 
+    /// Drops the `start` or `stop` end of the slur `number`.
+    pub fn unslur(&mut self, end: &str, number: u8) {
+        self.filter_notations(|name, xml| {
+            let has = |key: &str, value: &str| xml.contains(&format!("{key}=\"{value}\"")) || xml.contains(&format!("{key}='{value}'"));
+            let numbered = has("number", &number.to_string()) || (number == 1 && !xml.contains("number="));
+            !(name == "slur" && has("type", end) && numbered)
+        });
+        self.changed = true;
+    }
+
     pub fn make_rest(&mut self) {
         self.drop_all(&["pitch", "unpitched", "chord", "tie", "accidental", "stem", "notehead", "notehead-text", "beam", "lyric"]);
         self.filter_notations(|name, _| matches!(name, "slur" | "tuplet" | "fermata"));
@@ -199,6 +239,60 @@ impl NoteXml {
     pub fn carried(&self) -> Vec<(String, String)> {
         let shared = |c: &&Child| matches!(c.name.as_str(), "beam" | "lyric" | "notations");
         self.children.iter().filter(shared).map(|c| (c.name.clone(), c.xml.clone())).collect()
+    }
+
+    /// The same note again, to follow it as part of its chord.
+    pub fn chord_copy(&self) -> NoteXml {
+        let own = |c: &&Child| !matches!(c.name.as_str(), "chord" | "tie" | "accidental" | "beam" | "lyric" | "notations" | "notehead-text");
+        let mut note = NoteXml {
+            range: 0..0,
+            open: "<note>".into(),
+            children: self.children.iter().filter(own).map(|c| Child { lead: c.lead.clone(), name: c.name.clone(), xml: c.xml.clone() }).collect(),
+            tail: self.tail.clone(),
+            indent: self.indent.clone(),
+            removed: false,
+            changed: true,
+            after: Vec::new(),
+        };
+        note.set("chord", "<chord/>".into());
+        note
+    }
+
+    /// Adds the `start` or `stop` end of a tie, both as sound and as drawn.
+    pub fn tie(&mut self, end: &str) {
+        let rank = |name: &str| ORDER.iter().position(|n| *n == name).unwrap_or(ORDER.len());
+        let at = self.children.iter().position(|c| rank(&c.name) > rank("tie")).unwrap_or(self.children.len());
+        let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+        self.children.insert(at, Child { lead, name: "tie".into(), xml: format!("<tie type=\"{end}\"/>") });
+        self.notate(format!("<tied type=\"{end}\"/>"));
+    }
+
+    /// Adds a mark to the note's `<notations>`, making them if there are none.
+    pub fn notate(&mut self, mark: String) {
+        let open = self.children.iter_mut().find(|c| c.name == "notations" && c.xml.ends_with("</notations>"));
+        match open {
+            Some(notations) => {
+                let close = notations.xml.len() - "</notations>".len();
+                notations.xml.insert_str(close, &mark);
+                self.changed = true;
+            }
+            None => self.set("notations", format!("<notations>{mark}</notations>")),
+        }
+    }
+
+    /// Counts the note as one of three played in the time of two; `end` marks the first and
+    /// the last of the group.
+    pub fn triplet(&mut self, end: Option<&str>) {
+        self.set("time-modification", "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>".into());
+        if let Some(end) = end {
+            self.notate(format!("<tuplet type=\"{end}\"/>"));
+        }
+    }
+
+    /// Stops counting the note as one of a group.
+    pub fn untriplet(&mut self) {
+        self.drop_all(&["time-modification"]);
+        self.filter_notations(|name, _| name != "tuplet");
     }
 
     /// Becomes the first note of its chord.

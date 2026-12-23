@@ -1,0 +1,215 @@
+//! Key and time signatures and dynamics, written into the text of a score.
+
+use std::ops::Range;
+
+use craft_xml::{Event, Options};
+
+use crate::measures::measure_ranges;
+use crate::template::measure_rest;
+
+/// Where the children of the element `xml` sit, with their names.
+fn children(xml: &str) -> Option<Vec<(String, Range<usize>)>> {
+    let mut events = Options::default().events(xml.as_bytes());
+    let mut open = 0;
+    let mut start = 0;
+    let mut found = Vec::new();
+    loop {
+        let event = events.next().ok()?;
+        let span = events.span();
+        match event {
+            None => return Some(found),
+            Some(Event::Start { .. }) => {
+                if open == 1 {
+                    start = span.start;
+                }
+                open += 1;
+            }
+            Some(Event::End { name }) => {
+                open -= 1;
+                if open == 1 {
+                    found.push((name, start..span.end));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// The text between the tags of the first `<tag>` in `xml`.
+fn value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = xml.split_once(&format!("<{tag}>"))?.1;
+    Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
+}
+
+fn number(xml: &str, tag: &str) -> Option<i64> {
+    value(xml, tag)?.parse().ok()
+}
+
+/// The `<attributes>` at the start of a measure, before any of its music.
+fn opening(measure: &str) -> Option<Option<Range<usize>>> {
+    let children = children(measure)?;
+    let mut before = children.iter().take_while(|c| !matches!(c.0.as_str(), "note" | "backup" | "forward"));
+    Some(before.find(|c| c.0 == "attributes").map(|c| c.1.clone()))
+}
+
+/// Puts `element` (a `<key>` or a `<time>`) into the attributes that open a measure, in
+/// place of the ones of its kind.
+fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
+    let mut out = measure.to_string();
+    let Some(range) = opening(measure)? else {
+        // A new block goes first, after any layout instruction.
+        let first = children(measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+        let at = first.or_else(|| measure.rfind("</measure>"))?;
+        out.insert_str(at, &format!("<attributes>{element}</attributes>\n      "));
+        return Some(out);
+    };
+    let block = measure.get(range.clone())?;
+    let mut new = block.to_string();
+    let old: Vec<Range<usize>> = children(block)?.into_iter().filter(|c| c.0 == name).map(|c| c.1).collect();
+    if let Some(first) = old.first() {
+        for later in old.iter().skip(1).rev() {
+            new.replace_range(later.clone(), "");
+        }
+        new.replace_range(first.clone(), element);
+    } else {
+        // The order is divisions, key, time, then the rest.
+        let after: &[&str] = if name == "key" { &["footnote", "level", "divisions"] } else { &["footnote", "level", "divisions", "key"] };
+        let next = children(block)?.into_iter().find(|c| !after.contains(&c.0.as_str())).map(|c| c.1.start);
+        let at = next.or_else(|| block.rfind("</attributes>"))?;
+        new.insert_str(at, element);
+    }
+    out.replace_range(range, &new);
+    Some(out)
+}
+
+/// How far a part is written from how it sounds, in fifths, at measure `index`.
+fn transposed(text: &str, measures: &[Range<usize>], index: usize) -> i64 {
+    let upto = measures.iter().take(index + 1).rev();
+    let found = upto.filter_map(|r| text.get(r.clone())).find_map(|m| value(m, "transpose"));
+    found.map_or(0, |t| 7 * number(t, "chromatic").unwrap_or(0) - 12 * number(t, "diatonic").unwrap_or(0))
+}
+
+fn folded(mut fifths: i64) -> i64 {
+    while fifths > 7 {
+        fifths -= 12;
+    }
+    while fifths < -7 {
+        fifths += 12;
+    }
+    fifths
+}
+
+/// The key from measure `index` on: `written` is what part `of` reads, and every other part
+/// gets the same key as it reads it.
+pub(crate) fn set_key(text: &str, index: usize, of: usize, written: i8) -> Option<String> {
+    let parts = measure_ranges(text)?;
+    let concert = i64::from(written) + transposed(text, parts.get(of)?, index);
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let fifths = folded(concert - transposed(text, measures, index));
+        let new = set_attribute(text.get(range.clone())?, "key", &format!("<key><fifths>{fifths}</fifths></key>"))?;
+        out.replace_range(range.clone(), &new);
+    }
+    Some(out)
+}
+
+/// Why a meter could not be changed.
+pub(crate) enum MeterError {
+    /// A measure it would take in has notes.
+    Notes,
+    Unwritable,
+}
+
+/// The meter from measure `index` up to the next change of it. Only measures without notes
+/// take a new meter: their rests are written again to the new length.
+pub(crate) fn set_meter(text: &str, index: usize, beats: u8, beat_type: u8) -> Result<String, MeterError> {
+    use MeterError::{Notes, Unwritable};
+    if !(1..=32).contains(&beats) || ![1, 2, 4, 8, 16, 32].contains(&beat_type) {
+        return Err(Unwritable);
+    }
+    let parts = measure_ranges(text).ok_or(Unwritable)?;
+    let time = format!("<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>");
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        // The divisions and staves in force at each measure.
+        let (mut divisions, mut staves) = (1, 1);
+        let mut patches = Vec::new();
+        for (i, range) in measures.iter().enumerate() {
+            let measure = text.get(range.clone()).ok_or(Unwritable)?;
+            divisions = number(measure, "divisions").unwrap_or(divisions);
+            staves = number(measure, "staves").unwrap_or(staves);
+            if i < index {
+                continue;
+            }
+            if i > index && measure.contains("<time") && value(measure, "beats").is_some() {
+                break;
+            }
+            if measure.contains("<pitch") || measure.contains("<unpitched") {
+                return Err(Notes);
+            }
+            let ticks = i64::from(beats) * divisions * 4;
+            if ticks % i64::from(beat_type) != 0 {
+                return Err(Unwritable);
+            }
+            let length = u32::try_from(ticks / i64::from(beat_type)).map_err(|_| Unwritable)?;
+            let mut new = if i == index { set_attribute(measure, "time", &time).ok_or(Unwritable)? } else { measure.to_string() };
+            // A pickup keeps its own length.
+            if !measure.split('>').next().is_some_and(|tag| tag.contains("implicit=\"yes\"")) {
+                let staves = usize::try_from(staves).map_err(|_| Unwritable)?.clamp(1, 16);
+                let music: Vec<Range<usize>> = children(&new)
+                    .ok_or(Unwritable)?
+                    .into_iter()
+                    .filter(|c| matches!(c.0.as_str(), "note" | "backup" | "forward"))
+                    .map(|c| c.1)
+                    .collect();
+                let mut rests = String::new();
+                for staff in 1..=staves {
+                    if staff > 1 {
+                        rests.push_str(&format!("      <backup><duration>{length}</duration></backup>\n"));
+                    }
+                    rests.push_str(&measure_rest(length, staff, staves));
+                }
+                if let Some(first) = music.first() {
+                    for later in music.iter().skip(1).rev() {
+                        new.replace_range(later.clone(), "");
+                    }
+                    new.replace_range(first.clone(), rests.trim());
+                }
+            }
+            patches.push((range.clone(), new));
+        }
+        if patches.is_empty() {
+            return Err(Unwritable);
+        }
+        for (range, new) in patches.into_iter().rev() {
+            out.replace_range(range, &new);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) const DYNAMICS: [&str; 6] = ["pp", "p", "mp", "mf", "f", "ff"];
+
+/// Writes the dynamic `mark` before the note that starts at `note` in the text, in place of
+/// one already there; `None` takes it away. The same mark again takes it away too.
+pub(crate) fn set_dynamic(text: &str, note: usize, staff: u8, mark: Option<&str>) -> Option<String> {
+    let before = text.get(..note)?.trim_end();
+    let standing = before.strip_suffix("</direction>").and_then(|b| {
+        let start = b.rfind("<direction>").into_iter().chain(b.rfind("<direction ")).max()?;
+        let found = b.get(start..)?;
+        (found.contains("<dynamics") && !found.contains("</direction>")).then_some(start..before.len())
+    });
+    let mut out = text.to_string();
+    let same = |range: &Range<usize>, mark: &str| text.get(range.clone()).is_some_and(|d| d.contains(&format!("<{mark}/>")));
+    let written = mark.filter(|m| DYNAMICS.contains(m) && !standing.as_ref().is_some_and(|s| same(s, m))).map(|m| {
+        format!("<direction placement=\"below\"><direction-type><dynamics><{m}/></dynamics></direction-type><staff>{staff}</staff></direction>")
+    });
+    match (standing, written) {
+        (Some(range), Some(new)) => out.replace_range(range, &new),
+        (Some(range), None) => out.replace_range(range, ""),
+        (None, Some(new)) => out.insert_str(note, &format!("{new}\n      ")),
+        (None, None) => {}
+    }
+    Some(out)
+}

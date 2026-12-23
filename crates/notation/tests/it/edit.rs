@@ -195,3 +195,134 @@ fn a_file_that_counts_coarsely_counts_finer_for_a_short_note() {
     assert!(editor.undo().unwrap() && !editor.can_undo());
     assert_eq!(text(&editor), RHYTHM);
 }
+
+#[test]
+fn a_new_score_is_empty_readable_and_grows_by_measures() {
+    let pick = |id: &str| craft_notation::INSTRUMENTS.iter().find(|i| i.id == id).unwrap();
+    let score = craft_notation::NewScore {
+        title: "A & B",
+        composer: "",
+        parts: vec![(pick("clarinet"), "Cl.".into()), (pick("piano"), "Piano".into())],
+        fifths: 6,
+        beats: 5,
+        beat_type: 4,
+        measures: 2,
+    };
+    let xml = craft_notation::new_score(&score).unwrap();
+    let mut editor = Editor::open(xml.clone().into_bytes()).unwrap();
+    let import = editor.import();
+    assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+    assert_eq!((import.score.title.as_str(), import.score.parts[1].staves), ("A & B", 2));
+    // Six sharps, read two further round, are written as four flats.
+    assert!(xml.contains("<fifths>-4</fifths>") && xml.contains("<fifths>6</fifths>"));
+
+    let lengths = |editor: &Editor| -> Vec<usize> { editor.import().score.parts.iter().map(|p| p.measures.len()).collect() };
+    editor.append_measure().unwrap();
+    assert_eq!(lengths(&editor), [3, 3]);
+    let longer = text(&editor);
+    assert_eq!(longer.matches("light-heavy").count(), 2, "the final barline moved, one for each part");
+    assert!(longer.rfind("light-heavy") > longer.rfind("number=\"3\""));
+    editor.remove_last_measure().unwrap();
+    assert_eq!(lengths(&editor), [2, 2]);
+    assert_eq!(text(&editor).matches("light-heavy").count(), 2);
+
+    // A letter on a measure rest that no single note can fill still writes a note.
+    editor.write(at(0, 0), Step::C, None).unwrap();
+    assert_eq!(notes(&editor).len(), 1);
+    editor.remove_last_measure().unwrap();
+    assert!(editor.remove_last_measure().is_err(), "a measure with a note stays");
+}
+
+#[test]
+fn a_new_score_that_cannot_be_written_is_refused() {
+    let score = craft_notation::NewScore { title: "", composer: "", parts: Vec::new(), fifths: 0, beats: 4, beat_type: 4, measures: 1 };
+    assert!(craft_notation::new_score(&score).is_none());
+}
+
+fn blank(measures: u32) -> Editor {
+    let piano = &craft_notation::INSTRUMENTS[0];
+    let score =
+        craft_notation::NewScore { title: "t", composer: "", parts: vec![(piano, "Piano".into())], fifths: 1, beats: 2, beat_type: 4, measures };
+    Editor::open(craft_notation::new_score(&score).unwrap().into_bytes()).unwrap()
+}
+
+#[test]
+fn notes_are_stacked_into_a_chord_above_the_highest() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::D, Some((NoteValue::Quarter, 0))).unwrap();
+    let before = text(&editor);
+    let second = editor.add_to_chord(at(0, 0), Step::F).unwrap();
+    let third = editor.add_to_chord(second, Step::D).unwrap();
+    assert_eq!(third.note, 2);
+    let part = &editor.import().score.parts[0];
+    let pitches: Vec<_> = part.measures[0].events[0].notes.iter().filter_map(|n| n.pitch).map(|p| (p.step, p.alter, p.octave)).collect();
+    // F is sharp in this key, and the D goes above it.
+    assert_eq!(pitches, [(Step::D, 0.0, 5), (Step::F, 1.0, 5), (Step::D, 0.0, 6)]);
+    editor.undo().unwrap();
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), before, "one note, one step back");
+
+    // The next note follows the one the chord was built on, not its top.
+    editor.redo().unwrap();
+    editor.redo().unwrap();
+    editor.write(at(0, 3), Step::E, None).unwrap();
+    let part = &editor.import().score.parts[0];
+    assert_eq!(part.measures[0].events[1].notes[0].pitch.map(|p| p.octave), Some(5));
+}
+
+#[test]
+fn a_tie_reaches_over_the_barline_and_can_be_taken_back() {
+    let mut editor = blank(2);
+    editor.write(at(0, 0), Step::F, None).unwrap();
+    let before = text(&editor);
+    // A half note fills its measure, so the tie writes it into the empty one after.
+    let end = editor.tie(at(0, 0)).unwrap();
+    assert_eq!(end, at(1, 0));
+    let note = |editor: &Editor, m: usize| editor.import().score.parts[0].measures[m].events[0].notes[0].clone();
+    assert!(note(&editor, 0).tie_start && note(&editor, 1).tie_stop);
+    assert_eq!(note(&editor, 0).pitch, note(&editor, 1).pitch);
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), before);
+    editor.redo().unwrap();
+    editor.tie(at(0, 0)).unwrap();
+    assert!(!note(&editor, 0).tie_start && !note(&editor, 1).tie_stop);
+    // Another pitch follows, so there is nothing to tie to.
+    editor.change_pitch(at(1, 0), PitchChange::Step(1)).unwrap();
+    assert!(editor.tie(at(0, 0)).is_err());
+}
+
+#[test]
+fn a_note_is_split_into_a_triplet_filled_and_joined_again() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::C, Some((NoteValue::Quarter, 0))).unwrap();
+    let plain = text(&editor);
+    editor.triplet(at(0, 0)).unwrap();
+    let events = |editor: &Editor| editor.import().score.parts[0].measures[0].events.clone();
+    let three: Vec<_> = events(&editor).into_iter().filter(|e| e.voice == "1").take(3).collect();
+    assert!(three.iter().all(|e| e.value == Some(NoteValue::Eighth) && e.tuplet == Some((3, 2))));
+    // Together they last the quarter they were made of.
+    assert!(three[2].onset > three[1].onset && three[1].onset > three[0].onset);
+    editor.write(at(0, 1), Step::D, None).unwrap();
+    assert!(editor.triplet(at(0, 0)).is_err(), "a second note would be lost");
+    editor.write_rest(at(0, 1), None).unwrap();
+    editor.triplet(at(0, 1)).unwrap();
+    assert_eq!(events(&editor)[0].value, Some(NoteValue::Quarter));
+    assert!(events(&editor)[0].tuplet.is_none());
+    assert_eq!(editor.import().score.parts[0].measures[0].events.len(), 3, "quarter, quarter rest, the other staff");
+    for _ in 0..4 {
+        editor.undo().unwrap();
+    }
+    assert_eq!(text(&editor), plain);
+}
+
+#[test]
+fn a_rest_takes_the_place_of_a_whole_chord() {
+    let mut editor = blank(1);
+    editor.write(at(0, 0), Step::D, Some((NoteValue::Quarter, 0))).unwrap();
+    editor.add_to_chord(at(0, 0), Step::F).unwrap();
+    let chord = text(&editor);
+    editor.write_rest(at(0, 0), None).unwrap();
+    assert!(editor.import().score.parts[0].measures[0].events[0].notes.is_empty());
+    editor.undo().unwrap();
+    assert_eq!(text(&editor), chord);
+}

@@ -137,3 +137,8 @@ pub enum Error {
 pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     page::engrave(score, options)
 }
+
+/// The whole score on one line without page breaks, and the size that line takes.
+pub fn engrave_strip(score: &Score, options: &Options) -> Result<(Page, Options), Error> {
+    page::engrave_strip(score, options)
+}

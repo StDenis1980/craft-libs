@@ -1,4 +1,4 @@
-use craft_notation::{ChangeKind, DirectionKind, Error, Time, import_musicxml};
+use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Time, chord_text, import_musicxml};
 
 mod edit;
 
@@ -106,4 +106,197 @@ fn hostile_input_sweep() {
     ] {
         assert!(import_musicxml(DUET.replacen(from, &to, 1).as_bytes()).is_err(), "{to}");
     }
+}
+
+#[test]
+fn an_instrument_joins_with_the_key_it_reads_and_leaves_again() {
+    use craft_notation::{ChangeKind, Editor, INSTRUMENTS, NewScore, new_score};
+    let piano = &INSTRUMENTS[0];
+    let text =
+        new_score(&NewScore { title: "T", composer: "", parts: vec![(piano, "Piano".into())], fifths: 0, beats: 3, beat_type: 4, measures: 3 })
+            .unwrap();
+    let mut editor = Editor::open(text.into_bytes()).unwrap();
+    let trumpet = INSTRUMENTS.iter().find(|i| i.id == "trumpet").unwrap();
+    assert!(editor.remove_part(0).is_err(), "the only part stays");
+    editor.add_part(trumpet, "Trumpet").unwrap();
+    let parts = &editor.import().score.parts;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].measures.len(), parts[0].measures.len());
+    let keys = parts[1].measures[0].changes.iter().find_map(|c| match c.kind {
+        ChangeKind::Key { fifths, .. } => Some(fifths),
+        _ => None,
+    });
+    assert_eq!(keys, Some(2), "a B flat trumpet reads two sharps over a concert C");
+    editor.remove_part(0).unwrap();
+    assert_eq!(editor.import().score.parts[0].name, "Trumpet");
+    editor.undo().unwrap();
+    assert_eq!(editor.import().score.parts.len(), 2);
+}
+
+#[test]
+fn keys_meters_dynamics_and_slurs_are_written_and_read_back() {
+    use craft_notation::{ChangeKind, DirectionKind, Editor, INSTRUMENTS, NewScore, NoteRef, Step, new_score};
+    let trumpet = INSTRUMENTS.iter().find(|i| i.id == "trumpet").unwrap();
+    let text = new_score(&NewScore {
+        title: "T",
+        composer: "",
+        parts: vec![(&INSTRUMENTS[0], "Piano".into()), (trumpet, "Trumpet".into())],
+        fifths: 0,
+        beats: 4,
+        beat_type: 4,
+        measures: 4,
+    })
+    .unwrap();
+    let mut editor = Editor::open(text.into_bytes()).unwrap();
+    let at = |measure, note| NoteRef { part: 0, measure, note };
+    for note in 0..3 {
+        editor.write(at(0, note), Step::F, Some((craft_notation::NoteValue::Quarter, 0))).unwrap();
+    }
+    let key = |editor: &Editor, part: usize, measure: usize| {
+        editor.import().score.parts[part].measures[measure].changes.iter().find_map(|c| match c.kind {
+            ChangeKind::Key { fifths, .. } => Some(fifths),
+            _ => None,
+        })
+    };
+    let pitch = |editor: &Editor| editor.import().score.parts[0].measures[0].events[0].notes[0].pitch.unwrap();
+    let before = pitch(&editor);
+    editor.set_key(0, 0, 2).unwrap();
+    assert_eq!((key(&editor, 0, 0), key(&editor, 1, 0)), (Some(2), Some(4)));
+    assert_eq!(pitch(&editor), before, "a new key leaves the notes where they sound");
+    let accidental = editor.import().score.parts[0].measures[0].events[0].notes[0].accidental.clone();
+    assert_eq!(accidental.as_deref(), Some("natural"), "F under two sharps needs a natural");
+
+    assert!(editor.set_meter(0, 3, 4).is_err(), "a measure with notes keeps its meter");
+    editor.set_meter(2, 3, 4).unwrap();
+    let held = |editor: &Editor, measure: usize| editor.import().score.parts[0].measures[measure].events[0].duration;
+    assert_eq!(held(&editor, 2), held(&editor, 3));
+    assert_ne!(held(&editor, 2), held(&editor, 1));
+
+    let marks = |editor: &Editor| {
+        let directions = &editor.import().score.parts[0].measures[0].directions;
+        directions.iter().filter_map(|d| if let DirectionKind::Dynamic(n) = &d.kind { Some(n.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    editor.set_dynamic(at(0, 1), Some("p")).unwrap();
+    editor.set_dynamic(at(0, 1), Some("f")).unwrap();
+    assert_eq!(marks(&editor), ["f"]);
+    editor.set_dynamic(at(0, 1), Some("f")).unwrap();
+    assert!(marks(&editor).is_empty());
+
+    let slurred = |editor: &Editor| {
+        let events = &editor.import().score.parts[0].measures[0].events;
+        events.iter().map(|e| e.slurs.len()).collect::<Vec<_>>()
+    };
+    editor.slur(at(0, 0)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [1, 1, 0]);
+    editor.slur(at(0, 0)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [1, 0, 1]);
+    editor.unslur(at(0, 1)).unwrap();
+    assert_eq!(&slurred(&editor)[..3], [0, 0, 0]);
+}
+
+/// Every editing action on one piece: what is saved must read back the same, and undoing
+/// everything must give the empty score again.
+#[test]
+fn a_piece_written_with_every_action_survives_saving_and_undo() {
+    use craft_notation::{Editor, INSTRUMENTS, NewScore, NoteRef, NoteValue, PitchChange, Step, new_score};
+    let instrument = |id: &str| INSTRUMENTS.iter().find(|i| i.id == id).unwrap();
+    let text = new_score(&NewScore {
+        title: "Étude & <test>",
+        composer: "A \"B\"",
+        parts: vec![(instrument("piano"), "Piano".into())],
+        fifths: 0,
+        beats: 4,
+        beat_type: 4,
+        measures: 16,
+    })
+    .unwrap();
+    let mut editor = Editor::open(text.into_bytes()).unwrap();
+    let empty = editor.import().score.clone();
+    editor.add_part(instrument("trumpet"), "Trumpet (B♭)").unwrap();
+    // Meters are set while the measures are still empty.
+    editor.set_meter(12, 3, 4).unwrap();
+    editor.set_key(8, 0, -3).unwrap();
+
+    let at = |part, measure, note| NoteRef { part, measure, note };
+    let quarter = Some((NoteValue::Quarter, 0));
+    let steps = [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A, Step::B];
+    for part in 0..2 {
+        for measure in 0..16 {
+            let beats = if measure >= 12 { 3 } else { 4 };
+            for beat in 0..beats {
+                let step = steps[(measure + beat + part) % 7];
+                editor.write(at(part, measure, beat), step, quarter).unwrap_or_else(|e| panic!("{part}:{measure}:{beat} {e}"));
+            }
+        }
+    }
+    // A dotted note, a half, a triplet, a rest and a deleted note.
+    editor.delete(at(0, 1, 1)).unwrap();
+    editor.set_length(at(0, 1, 0), NoteValue::Quarter, 1).unwrap();
+    editor.delete(at(0, 2, 1)).unwrap();
+    editor.set_length(at(0, 2, 0), NoteValue::Half, 0).unwrap();
+    editor.triplet(at(0, 3, 0)).unwrap();
+    editor.change_pitch(at(0, 3, 1), PitchChange::Letter(Step::G)).unwrap();
+    editor.change_pitch(at(0, 3, 2), PitchChange::Letter(Step::A)).unwrap();
+    editor.write_rest(at(1, 3, 3), None).unwrap();
+    // Chords, a tie across a barline, accidentals and an octave.
+    editor.add_to_chord(at(0, 4, 0), Step::E).unwrap();
+    editor.add_to_chord(at(0, 4, 0), Step::G).unwrap();
+    editor.delete(at(1, 5, 0)).unwrap();
+    editor.tie(at(1, 4, 3)).unwrap();
+    editor.change_pitch(at(1, 6, 0), PitchChange::Semitone(1)).unwrap();
+    editor.change_pitch(at(1, 6, 1), PitchChange::Octave(1)).unwrap();
+    // Slurs, one of them over a barline, and dynamics in both parts.
+    editor.slur(at(0, 6, 0)).unwrap();
+    editor.slur(at(0, 6, 0)).unwrap();
+    editor.slur(at(1, 9, 3)).unwrap();
+    for (part, measure, mark) in [(0, 0, "mf"), (0, 8, "pp"), (1, 0, "f"), (1, 12, "ff")] {
+        editor.set_dynamic(at(part, measure, 0), Some(mark)).unwrap();
+    }
+    editor.append_measure().unwrap();
+    editor.append_measure().unwrap();
+    editor.remove_last_measure().unwrap();
+
+    let written = editor.import().score.clone();
+    let skipped = editor.import().skipped.clone();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let saved = editor.save().unwrap();
+    let again = Editor::open(saved).unwrap();
+    assert_eq!(again.import().score, written);
+    assert!(again.import().skipped.is_empty());
+    assert_eq!(written.parts.len(), 2);
+    assert_eq!(written.parts[0].measures.len(), 17);
+
+    let mut steps_back = 0;
+    while editor.undo().unwrap() {
+        steps_back += 1;
+        assert!(steps_back < 500);
+    }
+    assert_eq!(editor.import().score, empty);
+    while editor.redo().unwrap() {}
+    assert_eq!(editor.import().score, written);
+}
+
+#[test]
+fn words_and_chord_symbols_are_typed_over_notes() {
+    let note = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list><part id="P1">
+<measure number="1"><attributes><divisions>1</divisions></attributes>{note}{note}</measure></part></score-partwise>"#
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let at = |note| NoteRef { part: 0, measure: 0, note };
+    editor.set_lyric(at(0), "so-").unwrap();
+    editor.set_lyric(at(1), "le").unwrap();
+    editor.set_chord_symbol(at(1), "F#m7/C#").unwrap();
+    editor.set_chord_symbol(at(1), "Bb").unwrap();
+    let measure = &editor.import().score.parts[0].measures[0];
+    let sung: Vec<_> = measure.events.iter().flat_map(|e| &e.lyrics).map(|l| (l.text.as_str(), l.syllabic.as_str())).collect();
+    assert_eq!(sung, [("so", "begin"), ("le", "end")]);
+    assert_eq!(measure.harmonies.iter().map(chord_text).collect::<Vec<_>>(), ["Bb"]);
+    assert!(editor.set_chord_symbol(at(0), "hello").is_err());
+    editor.set_chord_symbol(at(1), "").unwrap();
+    editor.set_lyric(at(0), "").unwrap();
+    let measure = &editor.import().score.parts[0].measures[0];
+    assert!(measure.harmonies.is_empty());
+    assert_eq!(measure.events.iter().map(|e| e.lyrics.len()).sum::<usize>(), 1);
 }

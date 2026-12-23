@@ -1,0 +1,176 @@
+//! Writing the MusicXML of an empty score.
+
+use std::fmt::Write as _;
+
+/// Divisions per quarter note: fine enough for a 1024th.
+const DIVISIONS: u32 = 256;
+pub(crate) const MAX_PARTS: usize = 64;
+const MAX_MEASURES: u32 = 2000;
+
+/// An instrument a new score can be written for.
+#[derive(Debug)]
+pub struct Instrument {
+    /// Stays the same whatever language the names are shown in.
+    pub id: &'static str,
+    /// In English.
+    pub name: &'static str,
+    /// Sign and line of each staff's clef, from the top staff, with the octaves it sounds away.
+    clefs: &'static [(&'static str, u8, i8)],
+    /// Written to sounding pitch: diatonic steps, semitones, octaves.
+    transpose: (i8, i8, i8),
+    /// Added to the key signature to give the one the player reads.
+    key_shift: i8,
+    /// The General MIDI program (from 1) another program plays it with.
+    program: u8,
+}
+
+const fn instrument(id: &'static str, name: &'static str, program: u8, clefs: &'static [(&'static str, u8, i8)]) -> Instrument {
+    Instrument { id, name, clefs, transpose: (0, 0, 0), key_shift: 0, program }
+}
+
+const fn transposing(mut base: Instrument, transpose: (i8, i8, i8), key_shift: i8) -> Instrument {
+    base.transpose = transpose;
+    base.key_shift = key_shift;
+    base
+}
+
+const TREBLE: &[(&str, u8, i8)] = &[("G", 2, 0)];
+const BASS: &[(&str, u8, i8)] = &[("F", 4, 0)];
+
+pub const INSTRUMENTS: [Instrument; 16] = [
+    instrument("piano", "Piano", 1, &[("G", 2, 0), ("F", 4, 0)]),
+    instrument("voice", "Voice", 53, TREBLE),
+    instrument("flute", "Flute", 74, TREBLE),
+    instrument("oboe", "Oboe", 69, TREBLE),
+    transposing(instrument("clarinet", "Clarinet (B♭)", 72, TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("alto-sax", "Alto Saxophone", 66, TREBLE), (-5, -9, 0), 3),
+    transposing(instrument("tenor-sax", "Tenor Saxophone", 67, TREBLE), (-1, -2, -1), 2),
+    transposing(instrument("trumpet", "Trumpet (B♭)", 57, TREBLE), (-1, -2, 0), 2),
+    transposing(instrument("horn", "Horn (F)", 61, TREBLE), (-4, -7, 0), 1),
+    instrument("trombone", "Trombone", 58, BASS),
+    instrument("violin", "Violin", 41, TREBLE),
+    instrument("viola", "Viola", 42, &[("C", 3, 0)]),
+    instrument("cello", "Cello", 43, BASS),
+    transposing(instrument("double-bass", "Double Bass", 44, BASS), (0, 0, -1), 0),
+    instrument("guitar", "Guitar", 25, &[("G", 2, -1)]),
+    transposing(instrument("bass-guitar", "Bass Guitar", 34, BASS), (0, 0, -1), 0),
+];
+
+impl Instrument {
+    pub(crate) fn staves(&self) -> usize {
+        self.clefs.len()
+    }
+
+    /// The key signature the player reads in a concert key of `fifths`.
+    pub(crate) fn key_for(&self, fifths: i16) -> i16 {
+        let mut written = fifths + i16::from(self.key_shift);
+        // A key moved past seven signs is written as its other spelling.
+        while written > 7 {
+            written -= 12;
+        }
+        while written < -7 {
+            written += 12;
+        }
+        written
+    }
+}
+
+/// The `<staves>`, `<clef>` and `<transpose>` of an instrument's first `<attributes>`.
+pub(crate) fn staves_xml(instrument: &Instrument) -> String {
+    let mut xml = String::new();
+    let staves = instrument.staves();
+    if staves > 1 {
+        let _ = writeln!(xml, "        <staves>{staves}</staves>");
+    }
+    for (staff, (sign, line, octave)) in instrument.clefs.iter().enumerate() {
+        let numbered = if staves > 1 { format!(" number=\"{}\"", staff + 1) } else { String::new() };
+        let octave = if *octave == 0 { String::new() } else { format!("<clef-octave-change>{octave}</clef-octave-change>") };
+        let _ = writeln!(xml, "        <clef{numbered}><sign>{sign}</sign><line>{line}</line>{octave}</clef>");
+    }
+    let (diatonic, chromatic, octave) = instrument.transpose;
+    if instrument.transpose != (0, 0, 0) {
+        let octave = if octave == 0 { String::new() } else { format!("<octave-change>{octave}</octave-change>") };
+        let _ = writeln!(xml, "        <transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic>{octave}</transpose>");
+    }
+    xml
+}
+
+/// What a new score is made of.
+#[derive(Debug)]
+pub struct NewScore<'a> {
+    pub title: &'a str,
+    pub composer: &'a str,
+    /// From the top: each instrument and the name its staff is given.
+    pub parts: Vec<(&'static Instrument, String)>,
+    /// Sharps (positive) or flats (negative) of the sounding key, from -7 to 7.
+    pub fifths: i8,
+    pub beats: u8,
+    pub beat_type: u8,
+    pub measures: u32,
+}
+
+/// The MusicXML of a score with every measure empty, or `None` for a meter, key or size that
+/// cannot be written.
+pub fn new_score(score: &NewScore) -> Option<String> {
+    let meter_ok = (1..=32).contains(&score.beats) && [1, 2, 4, 8, 16, 32].contains(&score.beat_type);
+    let size_ok = (1..=MAX_PARTS).contains(&score.parts.len()) && (1..=MAX_MEASURES).contains(&score.measures);
+    if !meter_ok || !size_ok || !(-7..=7).contains(&score.fifths) {
+        return None;
+    }
+    let length = u32::from(score.beats) * DIVISIONS * 4 / u32::from(score.beat_type);
+    let esc = craft_xml::esc;
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n");
+    // Writing to a string cannot fail.
+    let _ = writeln!(xml, "  <work><work-title>{}</work-title></work>", esc(score.title));
+    if !score.composer.is_empty() {
+        let _ = writeln!(xml, "  <identification><creator type=\"composer\">{}</creator></identification>", esc(score.composer));
+    }
+    xml.push_str("  <part-list>\n");
+    for (i, (instrument, name)) in score.parts.iter().enumerate() {
+        let _ = writeln!(xml, "    {}", score_part(&format!("P{}", i + 1), name, instrument));
+    }
+    xml.push_str("  </part-list>\n");
+    for (i, (instrument, _)) in score.parts.iter().enumerate() {
+        let _ = writeln!(xml, "  <part id=\"P{}\">", i + 1);
+        let fifths = instrument.key_for(i16::from(score.fifths));
+        let staves = instrument.clefs.len();
+        for number in 1..=score.measures {
+            let _ = writeln!(xml, "    <measure number=\"{number}\">");
+            if number == 1 {
+                let _ = write!(xml, "      <attributes>\n        <divisions>{DIVISIONS}</divisions>\n        <key><fifths>{fifths}</fifths></key>\n");
+                let _ = writeln!(xml, "        <time><beats>{}</beats><beat-type>{}</beat-type></time>", score.beats, score.beat_type);
+                xml.push_str(&staves_xml(instrument));
+                xml.push_str("      </attributes>\n");
+            }
+            for staff in 1..=staves {
+                if staff > 1 {
+                    let _ = writeln!(xml, "      <backup><duration>{length}</duration></backup>");
+                }
+                xml.push_str(&measure_rest(length, staff, staves));
+            }
+            if number == score.measures {
+                xml.push_str("      <barline location=\"right\"><bar-style>light-heavy</bar-style></barline>\n");
+            }
+            xml.push_str("    </measure>\n");
+        }
+        xml.push_str("  </part>\n");
+    }
+    xml.push_str("</score-partwise>\n");
+    Some(xml)
+}
+
+/// The entry of a part in the part list, with what it is played on.
+pub(crate) fn score_part(id: &str, name: &str, instrument: &Instrument) -> String {
+    let name = craft_xml::esc(name);
+    let program = instrument.program;
+    format!(
+        "<score-part id=\"{id}\"><part-name>{name}</part-name><score-instrument id=\"{id}-I1\"><instrument-name>{name}</instrument-name></score-instrument><midi-instrument id=\"{id}-I1\"><midi-program>{program}</midi-program></midi-instrument></score-part>"
+    )
+}
+
+/// A line holding a rest that fills its measure.
+pub(crate) fn measure_rest(length: u32, staff: usize, staves: usize) -> String {
+    let voice = (staff - 1) * 4 + 1;
+    let number = if staves > 1 { format!("<staff>{staff}</staff>") } else { String::new() };
+    format!("      <note><rest measure=\"yes\"/><duration>{length}</duration><voice>{voice}</voice>{number}</note>\n")
+}

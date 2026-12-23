@@ -140,6 +140,8 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
     for mark in el.elements() {
         match mark.name.as_str() {
             "slur" => event.slurs.push(span(mark, mark.attr("type").unwrap_or_default().to_string())),
+            "slide" | "glissando" => event.slides.push(span(mark, mark.attr("type").unwrap_or_default().to_string())),
+            "arpeggiate" => event.arpeggio = true,
             "tied" => match mark.attr("type") {
                 Some("start") => note.tie_start = true,
                 Some("stop") => note.tie_stop = true,
@@ -147,6 +149,14 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
             },
             "articulations" => event.articulations.extend(mark.elements().map(|a| a.name.clone())),
             "fermata" => event.articulations.push("fermata".to_string()),
+            "ornaments" => {
+                for ornament in mark.elements() {
+                    match ornament.name.as_str() {
+                        "trill-mark" | "turn" | "mordent" | "inverted-mordent" => event.articulations.push(ornament.name.clone()),
+                        other => log.skip(other),
+                    }
+                }
+            }
             // The bracket is engraving; the ratio comes from `time-modification`.
             "tuplet" => {}
             other => log.skip(other),
@@ -178,6 +188,8 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
         cue: el.child("cue").is_some(),
         hidden: el.attr("print-object") == Some("no"),
         slurs: Vec::new(),
+        slides: Vec::new(),
+        arpeggio: false,
         beams: Vec::new(),
         articulations: Vec::new(),
         lyrics: Vec::new(),
@@ -266,7 +278,12 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
             "clef" => (clef(child), child.attr("number").or(Some("1"))),
             "transpose" => (transpose(child), child.attr("number")),
             // Staff size is page layout; anything else (tablature tuning, line count) is content.
-            "staff-details" if child.elements().all(|e| e.name == "staff-size") => continue,
+            "staff-details" if child.elements().all(plain_detail) => match staff_size(child) {
+                Some(size) => (Some(size), child.attr("number")),
+                // Five lines and no size is the usual staff.
+                None if child.child("staff-size").is_none() => continue,
+                None => (None, None),
+            },
             other => {
                 log.skip(other);
                 continue;
@@ -280,6 +297,23 @@ fn attributes(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measu
     Ok(())
 }
 
+/// A layout distance, which the file gives in tenths of a staff space.
+fn distance(el: &El, name: &str) -> Option<f32> {
+    let spaces = text(el, name)?.parse::<f32>().ok()? / 10.0;
+    (0.0..=100.0).contains(&spaces).then_some(spaces)
+}
+
+/// Whether a staff detail asks for nothing beyond the size of the usual five lines.
+fn plain_detail(el: &El) -> bool {
+    el.name == "staff-size" || (el.name == "staff-lines" && el.text().trim() == "5")
+}
+
+fn staff_size(el: &El) -> Option<ChangeKind> {
+    let size = el.child("staff-size")?;
+    let percent: f32 = size.attr("scaling").map_or_else(|| size.text().trim().parse().ok(), |s| s.parse().ok())?;
+    (30.0..=200.0).contains(&percent).then(|| ChangeKind::StaffSize(percent.round() as u16))
+}
+
 fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
     let mut kinds = Vec::new();
     for mark in el.children("direction-type").flat_map(El::elements) {
@@ -290,11 +324,26 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
             })),
             "words" | "rehearsal" => {
                 let bold = mark.name == "rehearsal" || mark.attr("font-weight") == Some("bold");
-                kinds.push(DirectionKind::Text { text: mark.text().into_owned(), bold });
+                kinds.push(DirectionKind::Text {
+                    text: mark.text().into_owned(),
+                    bold,
+                    boxed: mark.name == "rehearsal",
+                    below: el.attr("placement") == Some("below"),
+                });
             }
             "pedal" => {
                 let line = mark.attr("line") == Some("yes");
                 kinds.push(DirectionKind::Pedal { mark: mark.attr("type").unwrap_or_default().to_string(), line });
+            }
+            "octave-shift" => {
+                let octaves = if mark.attr("size") == Some("15") { 2 } else { 1 };
+                match mark.attr("type") {
+                    Some("down") => kinds.push(DirectionKind::OctaveShift(octaves)),
+                    Some("up") => kinds.push(DirectionKind::OctaveShift(-octaves)),
+                    Some("stop") => kinds.push(DirectionKind::OctaveShift(0)),
+                    Some("continue") => {}
+                    _ => log.skip("octave-shift"),
+                }
             }
             "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
             "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
@@ -396,6 +445,16 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
             "print" => {
                 measure.new_page |= child.attr("new-page") == Some("yes");
                 measure.new_system |= child.attr("new-system") == Some("yes");
+                if let Some(layout) = child.child("system-layout") {
+                    measure.system_distance = distance(layout, "system-distance").or(measure.system_distance);
+                    measure.top_system_distance = distance(layout, "top-system-distance").or(measure.top_system_distance);
+                }
+                for layout in child.children("staff-layout").take(16) {
+                    if let Some(space) = distance(layout, "staff-distance") {
+                        let staff = layout.attr("number").and_then(|n| n.parse().ok()).unwrap_or(1);
+                        measure.staff_distances.push((staff, space));
+                    }
+                }
             }
             "sound" => {}
             other => log.skip(other),
@@ -406,7 +465,7 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
 
 fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
     let id = el.attr("id").unwrap_or_default().to_string();
-    let mut part = Part { id, name, staves: 1, measures: Vec::new() };
+    let mut part = Part { id, name, abbreviation: String::new(), staves: 1, measures: Vec::new() };
     let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
     for child in el.children("measure") {
         let mut measure = Measure {
@@ -512,18 +571,20 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     if root.name != "score-partwise" {
         return Err(Error::NotPartwise(root.name.clone()));
     }
-    let names: HashMap<&str, String> = root
+    let names: HashMap<&str, (String, String)> = root
         .child("part-list")
         .into_iter()
         .flat_map(|l| l.children("score-part"))
-        .filter_map(|p| Some((p.attr("id")?, text(p, "part-name").unwrap_or_default())))
+        .filter_map(|p| Some((p.attr("id")?, (text(p, "part-name").unwrap_or_default(), text(p, "part-abbreviation").unwrap_or_default()))))
         .collect();
     let title = root.child("work").and_then(|w| text(w, "work-title")).or_else(|| text(&root, "movement-title")).unwrap_or_default();
     let mut log = Log::default();
     let mut parts = Vec::new();
     for el in root.children("part") {
-        let name = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
-        parts.push(read_part(el, name, &mut log)?);
+        let (name, abbreviation) = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
+        let mut part = read_part(el, name, &mut log)?;
+        part.abbreviation = abbreviation;
+        parts.push(part);
     }
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
     let (subtitles, footer) = credits(&root, &title);
