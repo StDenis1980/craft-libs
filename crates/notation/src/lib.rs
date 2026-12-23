@@ -30,6 +30,7 @@ mod parts;
 mod signs;
 mod template;
 mod time;
+mod words;
 mod xml;
 
 pub use edit::{EditError, Editor, NoteRef, PitchChange};
@@ -37,3 +38,4 @@ pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use template::{INSTRUMENTS, Instrument, NewScore, new_score};
 pub use time::Time;
+pub use words::chord_text;

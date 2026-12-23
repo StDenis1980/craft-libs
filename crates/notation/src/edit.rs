@@ -14,6 +14,7 @@ use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
 use crate::signs;
 use crate::template::Instrument;
+use crate::words;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
 
@@ -100,6 +101,8 @@ pub enum EditError {
     NoTriplet,
     #[error("a triplet with notes after its first one stays")]
     TripletInUse,
+    #[error("that is not a chord symbol this program knows")]
+    UnknownChord,
 }
 
 pub struct Editor {
@@ -735,6 +738,62 @@ impl Editor {
         let start = edit.note(at.measure, first)?.range.start;
         let text = signs::set_dynamic(&self.text, start, chosen.staff, mark).ok_or(EditError::NoNote)?;
         if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Puts a syllable of the first verse under the note; empty text takes it away. A
+    /// syllable typed with a hyphen at its end goes on in the next note's.
+    pub fn set_lyric(&mut self, at: NoteRef, text: &str) -> Result<(), EditError> {
+        let text = text.trim();
+        let word = text.trim_end_matches('-').trim_end();
+        if word.len() > 200 || word.chars().any(|c| c.is_control()) {
+            return Err(EditError::Unwritable);
+        }
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NoNote)?;
+        let chosen = line.get(here).filter(|n| !n.rest).ok_or(EditError::Rest)?;
+        // Whether the word began on a note before this one.
+        let before = line.iter().take(here).rev().find(|n| !n.rest).and_then(|n| {
+            let measure = edit.part.measures.get(n.measure)?;
+            let slot = slots(measure).into_iter().find(|s| s.index == n.index)?;
+            measure.events.get(slot.event)?.lyrics.iter().find(|l| l.verse == "1").map(|l| l.syllabic.clone())
+        });
+        let inside = before.is_some_and(|s| s == "begin" || s == "middle");
+        let syllabic = match (inside, text.ends_with('-')) {
+            (false, false) => "single",
+            (false, true) => "begin",
+            (true, true) => "middle",
+            (true, false) => "end",
+        };
+        let xml =
+            (!word.is_empty()).then(|| format!("<lyric number=\"1\"><syllabic>{syllabic}</syllabic><text>{}</text></lyric>", craft_xml::esc(word)));
+        let (measure, first) = (chosen.measure, chosen.index);
+        edit.note(measure, first)?.sing(xml);
+        let edits = edit.finish();
+        if edits.is_empty() { Ok(()) } else { self.apply(edits) }
+    }
+
+    /// Puts a chord symbol, typed as "F#m7" or "Bb/D", over the note, in place of one there;
+    /// empty text takes it away.
+    pub fn set_chord_symbol(&mut self, at: NoteRef, text: &str) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let first = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
+        let start = edit.note(at.measure, first)?.range.start;
+        // What stands between this note and the one before it belongs to this moment.
+        let lead = self.text.get(..start).ok_or(EditError::NoNote)?;
+        let from = ["</note>", "</backup>", "</forward>", "<measure "].iter().filter_map(|tag| lead.rfind(tag)).max().unwrap_or(0);
+        let standing = words::last_harmony(lead.get(from..).unwrap_or_default()).map(|r| from + r.start..from + r.end);
+        let new = match text.trim() {
+            "" => None,
+            text => Some(words::harmony_xml(text, chosen.staff).ok_or(EditError::UnknownChord)?),
+        };
+        let patch = match (standing, new) {
+            (Some(range), new) => (range, new.unwrap_or_default()),
+            (None, Some(new)) => (start..start, format!("{new}\n      ")),
+            (None, None) => return Ok(()),
+        };
+        self.apply(vec![patch])
     }
 
     /// Slurs the note to the next one of its voice. On a note that already starts or ends a

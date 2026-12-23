@@ -1,4 +1,4 @@
-use craft_notation::{ChangeKind, DirectionKind, Error, Time, import_musicxml};
+use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Time, chord_text, import_musicxml};
 
 mod edit;
 
@@ -274,4 +274,29 @@ fn a_piece_written_with_every_action_survives_saving_and_undo() {
     assert_eq!(editor.import().score, empty);
     while editor.redo().unwrap() {}
     assert_eq!(editor.import().score, written);
+}
+
+#[test]
+fn words_and_chord_symbols_are_typed_over_notes() {
+    let note = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list><part id="P1">
+<measure number="1"><attributes><divisions>1</divisions></attributes>{note}{note}</measure></part></score-partwise>"#
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let at = |note| NoteRef { part: 0, measure: 0, note };
+    editor.set_lyric(at(0), "so-").unwrap();
+    editor.set_lyric(at(1), "le").unwrap();
+    editor.set_chord_symbol(at(1), "F#m7/C#").unwrap();
+    editor.set_chord_symbol(at(1), "Bb").unwrap();
+    let measure = &editor.import().score.parts[0].measures[0];
+    let sung: Vec<_> = measure.events.iter().flat_map(|e| &e.lyrics).map(|l| (l.text.as_str(), l.syllabic.as_str())).collect();
+    assert_eq!(sung, [("so", "begin"), ("le", "end")]);
+    assert_eq!(measure.harmonies.iter().map(chord_text).collect::<Vec<_>>(), ["Bb"]);
+    assert!(editor.set_chord_symbol(at(0), "hello").is_err());
+    editor.set_chord_symbol(at(1), "").unwrap();
+    editor.set_lyric(at(0), "").unwrap();
+    let measure = &editor.import().score.parts[0].measures[0];
+    assert!(measure.harmonies.is_empty());
+    assert_eq!(measure.events.iter().map(|e| e.lyrics.len()).sum::<usize>(), 1);
 }

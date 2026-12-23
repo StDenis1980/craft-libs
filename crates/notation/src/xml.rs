@@ -126,6 +126,36 @@ impl NoteXml {
         self.changed |= self.children.len() != before;
     }
 
+    /// Puts `lyric` in place of the first verse's syllable, leaving other verses.
+    pub fn sing(&mut self, lyric: Option<String>) {
+        let first = |c: &Child| {
+            let tag = c.xml.split('>').next().unwrap_or_default();
+            c.name == "lyric" && (!tag.contains("number=") || tag.contains("number=\"1\""))
+        };
+        let at = self.children.iter().position(first);
+        match (at, lyric) {
+            (Some(at), Some(xml)) => {
+                if let Some(child) = self.children.get_mut(at) {
+                    self.changed |= child.xml != xml;
+                    child.xml = xml;
+                }
+            }
+            (Some(at), None) => {
+                self.children.remove(at);
+                self.changed = true;
+            }
+            (None, Some(xml)) => {
+                // Before the other verses, `play` and `listen`.
+                let after = self.children.iter().position(|c| matches!(c.name.as_str(), "lyric" | "play" | "listen"));
+                let at = after.unwrap_or(self.children.len());
+                let lead = self.children.get(at.saturating_sub(1)).map(|c| c.lead.clone()).unwrap_or_default();
+                self.children.insert(at, Child { lead, name: "lyric".into(), xml });
+                self.changed = true;
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Replaces the first child of this name, or adds one where MusicXML wants it.
     pub fn set(&mut self, name: &str, xml: String) {
         self.changed = true;
