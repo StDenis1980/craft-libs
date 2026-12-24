@@ -370,7 +370,32 @@ fn articulations(p: &Placed, top: f32, out: &mut Vec<Item>) {
     let above = !p.up;
     let mut step = 0.0;
     for name in &p.event.articulations {
-        let high = matches!(name.as_str(), "fermata" | "breath-mark" | "strong-accent" | "trill-mark" | "turn" | "inverted-mordent" | "mordent");
+        // A tremolo crosses the stem, or stands over a note that has none.
+        if name.starts_with("tremolo-") {
+            let Some(code) = glyph::articulation(name, above) else { continue };
+            let (x, y) = if p.has_stem() {
+                let tip = y_of(top, if p.up { p.high() } else { p.low() });
+                (p.stem_x(), if p.up { tip - 1.8 } else { tip + 1.8 })
+            } else {
+                (p.x + HEAD / 2.0, y_of(top, p.high()) - 1.8)
+            };
+            out.push(Item::Glyph { x, y, code, scale: p.scale() });
+            continue;
+        }
+        let high = matches!(
+            name.as_str(),
+            "fermata"
+                | "breath-mark"
+                | "caesura"
+                | "strong-accent"
+                | "trill-mark"
+                | "turn"
+                | "delayed-turn"
+                | "inverted-turn"
+                | "delayed-inverted-turn"
+                | "inverted-mordent"
+                | "mordent"
+        );
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
             y_of(top, p.high().max(8)) - 1.2 - step
@@ -379,7 +404,8 @@ fn articulations(p: &Placed, top: f32, out: &mut Vec<Item>) {
         } else {
             y_of(top, p.low()) + 1.0 + step
         };
-        let x = if name == "breath-mark" { p.x + 2.0 } else { p.x };
+        // A breath, a break and a delayed turn come after the note.
+        let x = if matches!(name.as_str(), "breath-mark" | "caesura" | "delayed-turn" | "delayed-inverted-turn") { p.x + 2.0 } else { p.x };
         out.push(Item::Glyph { x, y, code, scale: 1.0 });
         step += 0.9;
     }

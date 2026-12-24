@@ -244,3 +244,40 @@ fn a_chord_symbol_clears_the_note_under_it() {
     assert!(raised < usual);
     assert!(raised < head - 0.5, "the name's baseline stands over the head");
 }
+
+#[test]
+fn a_hairpin_and_a_pedal_go_under_low_notes() {
+    let mark = |kind: &str| format!("<direction><direction-type>{kind}</direction-type></direction>");
+    let low = "<note><pitch><step>C</step><octave>2</octave></pitch><duration>4</duration><type>whole</type></note>";
+    let bar = format!("{}{}{low}{}", mark("<wedge type=\"crescendo\"/>"), mark("<pedal type=\"start\"/>"), mark("<wedge type=\"stop\"/>"));
+    let pages = pages_of(&bar, 1);
+    let page = pages.first().unwrap();
+    let head = page.heads.first().unwrap().y;
+    let pedal = glyphs(&pages, '\u{E650}').first().unwrap().1;
+    assert!(pedal > head + 0.5, "the pedal sign stands under the head");
+    let hairpin = page.items.iter().filter_map(|i| match i {
+        Item::Line { y1, y2, .. } if (y2 - y1).abs() > 0.1 && (y2 - y1).abs() < 1.0 => Some(y1.min(*y2)),
+        _ => None,
+    });
+    let tops: Vec<f32> = hairpin.collect();
+    assert_eq!(tops.len(), 2);
+    assert!(tops.iter().all(|y| *y > head), "the hairpin runs under the head");
+}
+
+#[test]
+fn ornaments_are_drawn_and_a_delayed_turn_follows_its_note() {
+    let note = |marks: &str| {
+        format!("<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>half</type><notations>{marks}</notations></note>")
+    };
+    let bar = format!(
+        "{}{}",
+        note("<ornaments><delayed-turn/><tremolo type=\"single\">2</tremolo></ornaments>"),
+        note("<ornaments><inverted-turn/></ornaments><articulations><caesura/></articulations>")
+    );
+    let pages = pages_of(&bar, 1);
+    for code in ['\u{E567}', '\u{E568}', '\u{E221}', '\u{E4D1}'] {
+        assert_eq!(glyphs(&pages, code).len(), 1, "{code:?}");
+    }
+    let head = pages.first().unwrap().heads.first().unwrap().x;
+    assert!(glyphs(&pages, '\u{E567}').first().unwrap().0 > head + 1.0);
+}
