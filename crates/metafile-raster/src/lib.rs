@@ -41,6 +41,7 @@ pub fn rasterize(bytes: &[u8], side: u32, fonts: &dyn FontSource) -> Option<imag
     let h = (ph * k).round().clamp(1.0, f64::from(MAX_SIDE)) as u16;
     let pixmaps: Vec<Option<Arc<Pixmap>>> = pic.items.iter_mut().map(|it| it.take_pixels().and_then(|(w, h, px)| premul(w, h, &px))).collect();
     let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+    let mut drawn_chars = 0usize;
     let frame = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
     ctx.push_clip_layer(&frame.to_path(0.1));
     for it in pic.place(frame, [0.0; 4]) {
@@ -87,7 +88,7 @@ pub fn rasterize(bytes: &[u8], side: u32, fonts: &dyn FontSource) -> Option<imag
                 if let Some(c) = clip {
                     ctx.push_clip_layer(&c.to_path(0.1));
                 }
-                draw_text(ctx, fonts, t, transform, rgba);
+                draw_text(ctx, fonts, &mut drawn_chars, t, transform, rgba);
                 if clip.is_some() {
                     ctx.pop_layer();
                 }

@@ -19,6 +19,19 @@ use vello_cpu::{RenderContext, peniko};
 const DEFAULT_EM: f64 = 12.0;
 /// A glyph outline with more elements than this is not drawn.
 const MAX_ELEMENTS: usize = 10_000;
+/// Characters of text drawn in one picture; a picture that asks for more stops drawing text there.
+pub(crate) const MAX_CHARS_PER_PICTURE: usize = 20_000;
+
+/// Counts `count` more characters against the picture's budget; `false` when it would go over.
+fn take_budget(drawn: &mut usize, count: usize) -> bool {
+    if drawn.saturating_add(count) > MAX_CHARS_PER_PICTURE {
+        // Spent for good: later strings are refused even when they are short.
+        *drawn = MAX_CHARS_PER_PICTURE;
+        return false;
+    }
+    *drawn += count;
+    true
+}
 
 /// One face of a font file, as a [`FontSource`] hands it over.
 #[derive(Clone, Debug)]
@@ -73,8 +86,16 @@ impl OutlinePen for Pen {
 }
 
 /// Draws `t`; `m` maps its text space to the output. Nothing is drawn when no font can be found.
-pub(crate) fn draw_text(ctx: &mut RenderContext, fonts: &dyn FontSource, t: &Text, m: Affine, rgba: impl Fn([u8; 4]) -> peniko::Color) {
-    if t.font.charset == SYMBOL_CHARSET || t.text.is_empty() || t.text.chars().count() > 4096 {
+pub(crate) fn draw_text(
+    ctx: &mut RenderContext,
+    fonts: &dyn FontSource,
+    drawn: &mut usize,
+    t: &Text,
+    m: Affine,
+    rgba: impl Fn([u8; 4]) -> peniko::Color,
+) {
+    let count = t.text.chars().count();
+    if t.font.charset == SYMBOL_CHARSET || count == 0 || count > 4096 || !take_budget(drawn, count) {
         return;
     }
     let (bold, italic) = (t.font.weight >= 600, t.font.italic);
@@ -176,7 +197,7 @@ pub(crate) fn draw_text(ctx: &mut RenderContext, fonts: &dyn FontSource, t: &Tex
 mod tests {
     use std::sync::Arc;
 
-    use super::{FontFace, FontSource};
+    use super::{FontFace, FontSource, take_budget};
     use crate::rasterize;
 
     /// One test font for every request.
@@ -267,5 +288,14 @@ mod tests {
     fn an_empty_string_and_a_huge_height_do_not_panic() {
         let _ = rasterize(&wmf_with_text(b"", -40), 200, &Test);
         let _ = rasterize(&wmf_with_text(b"Hi", -32000), 200, &Test);
+    }
+
+    #[test]
+    fn a_picture_stops_drawing_text_after_its_character_budget() {
+        let mut drawn = 0;
+        let allowed = (0..100).filter(|_| take_budget(&mut drawn, 1_000)).count();
+        assert!(allowed > 0, "the first strings are drawn");
+        assert!(allowed < 100, "later strings are refused once the budget is spent");
+        assert!(!take_budget(&mut drawn, 1), "and it stays spent");
     }
 }
