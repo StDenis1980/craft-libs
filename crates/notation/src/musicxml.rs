@@ -152,7 +152,14 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
             "ornaments" => {
                 for ornament in mark.elements() {
                     match ornament.name.as_str() {
-                        "trill-mark" | "turn" | "mordent" | "inverted-mordent" => event.articulations.push(ornament.name.clone()),
+                        "trill-mark" | "turn" | "delayed-turn" | "inverted-turn" | "delayed-inverted-turn" | "mordent" | "inverted-mordent" => {
+                            event.articulations.push(ornament.name.clone())
+                        }
+                        // Strokes through one stem; strokes between two notes are not drawn yet.
+                        "tremolo" if ornament.attr("type").unwrap_or("single") == "single" => match ornament.text().trim() {
+                            strokes @ ("1" | "2" | "3") => event.articulations.push(format!("tremolo-{strokes}")),
+                            _ => log.skip("tremolo"),
+                        },
                         other => log.skip(other),
                     }
                 }

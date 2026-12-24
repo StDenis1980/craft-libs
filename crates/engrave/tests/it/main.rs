@@ -263,3 +263,21 @@ fn a_hairpin_and_a_pedal_go_under_low_notes() {
     assert_eq!(tops.len(), 2);
     assert!(tops.iter().all(|y| *y > head), "the hairpin runs under the head");
 }
+
+#[test]
+fn ornaments_are_drawn_and_a_delayed_turn_follows_its_note() {
+    let note = |marks: &str| {
+        format!("<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>half</type><notations>{marks}</notations></note>")
+    };
+    let bar = format!(
+        "{}{}",
+        note("<ornaments><delayed-turn/><tremolo type=\"single\">2</tremolo></ornaments>"),
+        note("<ornaments><inverted-turn/></ornaments><articulations><caesura/></articulations>")
+    );
+    let pages = pages_of(&bar, 1);
+    for code in ['\u{E567}', '\u{E568}', '\u{E221}', '\u{E4D1}'] {
+        assert_eq!(glyphs(&pages, code).len(), 1, "{code:?}");
+    }
+    let head = pages.first().unwrap().heads.first().unwrap().x;
+    assert!(glyphs(&pages, '\u{E567}').first().unwrap().0 > head + 1.0);
+}
