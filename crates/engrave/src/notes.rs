@@ -451,12 +451,48 @@ fn written_length(p: &Placed) -> u32 {
     (0..p.event.dots.min(3)).fold(base, |sum, d| sum + (base >> (d + 1)))
 }
 
+/// How many strokes a tremolo between two notes has, if the event starts or stops one.
+fn tremolo(event: &Event, end: &str) -> Option<u8> {
+    event.articulations.iter().find_map(|a| a.strip_prefix("tremolo-")?.strip_prefix(end)?.strip_prefix('-')?.parse().ok())
+}
+
+/// The strokes between the two notes of a tremolo, along their stems or, without stems,
+/// between their heads.
+fn tremolos(placed: &[Placed], top: f32, ends: &BTreeMap<usize, f32>, out: &mut Vec<Item>) {
+    for (i, first) in placed.iter().enumerate().filter(|(_, p)| !p.event.hidden && !p.positions.is_empty()) {
+        let Some(strokes) = tremolo(first.event, "start") else { continue };
+        let Some((j, second)) = placed.iter().enumerate().skip(i + 1).find(|(_, q)| q.event.voice == first.event.voice) else { continue };
+        if tremolo(second.event, "stop").is_none() || second.positions.is_empty() {
+            continue;
+        }
+        // Where the outermost stroke meets a note, and which way the next ones lie.
+        let end = |k: usize, p: &Placed| {
+            if p.has_stem() {
+                let tip = ends.get(&k).copied().unwrap_or_else(|| p.stem_end(top));
+                (p.stem_x(), tip, if p.up { 1.0 } else { -1.0 })
+            } else {
+                (p.x + HEAD / 2.0, y_of(top, p.high()) - 0.4, 1.0)
+            }
+        };
+        let ((x1, y1, way), (x2, y2, _)) = (end(i, first), end(j, second));
+        let inset = if first.has_stem() { 0.6 } else { 1.3 };
+        let (left, right) = (x1 + inset, (x2 - inset).max(x1 + inset + 0.5));
+        let slope = if x2 > x1 { (y2 - y1) / (x2 - x1) } else { 0.0 };
+        for stroke in 0..strokes.min(3) {
+            let at = |x: f32| y1 + slope * (x - x1) + way * (0.3 + 0.8 * f32::from(stroke));
+            out.push(Item::Polygon(vec![(left, at(left)), (right, at(right)), (right, at(right) + 0.45), (left, at(left) + 0.45)]));
+        }
+    }
+}
+
 /// Numbers over (or under) runs of tuplet notes.
 fn tuplets(placed: &[Placed], top: f32, beams: &[Vec<usize>], ends: &BTreeMap<usize, f32>, out: &mut Vec<Item>) {
     let mut open: BTreeMap<&str, (u32, Vec<usize>)> = BTreeMap::new();
     for (i, p) in placed.iter().enumerate() {
         let voice = p.event.voice.as_str();
-        let Some((actual, _)) = p.event.tuplet.filter(|t| t.0 > 0 && !p.event.hidden) else {
+        // The two notes of a tremolo share their time and carry no number for it.
+        let shares = tremolo(p.event, "start").is_some() || tremolo(p.event, "stop").is_some();
+        let Some((actual, _)) = p.event.tuplet.filter(|t| t.0 > 0 && !p.event.hidden && !shares) else {
             open.remove(voice);
             continue;
         };
@@ -553,6 +589,7 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
             over: over(p, staff.top, ends.get(&i).copied()),
         });
     }
+    tremolos(&placed, staff.top, &ends, out);
     tuplets(&placed, staff.top, &beams, &ends, out);
     anchored
 }

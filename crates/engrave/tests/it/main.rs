@@ -313,3 +313,21 @@ fn fermatas_bow_marks_and_trill_lines_are_drawn_clear_of_the_stem() {
     let first = stem_tip.into_iter().next().unwrap();
     assert!(glyphs(&pages, '\u{E4C4}').first().unwrap().1 < first - 0.5, "the pause stands over the stem");
 }
+
+#[test]
+fn a_tremolo_between_two_notes_has_its_strokes_and_no_tuplet_number() {
+    let note = |step: &str, end: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>2</duration><type>half</type>\
+             <time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>\
+             <notations><ornaments><tremolo type=\"{end}\">3</tremolo></ornaments></notations></note>"
+        )
+    };
+    let pages = pages_of(&format!("{}{}", note("C", "start"), note("E", "stop")), 1);
+    let page = pages.first().unwrap();
+    let strokes: Vec<_> = page.items.iter().filter_map(|i| if let Item::Polygon(points) = i { Some(points) } else { None }).collect();
+    assert_eq!(strokes.len(), 3);
+    let (first, second) = (page.heads.first().unwrap().x, page.heads.last().unwrap().x);
+    assert!(strokes.iter().flat_map(|s| s.iter()).all(|p| p.0 > first && p.0 < second + 1.0), "between the two notes");
+    assert!(glyphs(&pages, '\u{E882}').is_empty());
+}

@@ -177,9 +177,10 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
                             event.articulations.push(ornament.name.clone())
                         }
                         "wavy-line" => event.trills.push(span(ornament, ornament.attr("type").unwrap_or_default().to_string())),
-                        // Strokes through one stem; strokes between two notes are not drawn yet.
-                        "tremolo" if ornament.attr("type").unwrap_or("single") == "single" => match ornament.text().trim() {
-                            strokes @ ("1" | "2" | "3") => event.articulations.push(format!("tremolo-{strokes}")),
+                        // Strokes through one stem, or between the note that starts and the one that stops.
+                        "tremolo" => match (ornament.attr("type").unwrap_or("single"), ornament.text().trim()) {
+                            ("single", strokes @ ("1" | "2" | "3")) => event.articulations.push(format!("tremolo-{strokes}")),
+                            (end @ ("start" | "stop"), strokes @ ("1" | "2" | "3")) => event.articulations.push(format!("tremolo-{end}-{strokes}")),
                             _ => log.skip("tremolo"),
                         },
                         other => log.skip(other),
