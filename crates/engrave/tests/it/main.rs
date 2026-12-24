@@ -331,3 +331,47 @@ fn a_tremolo_between_two_notes_has_its_strokes_and_no_tuplet_number() {
     assert!(strokes.iter().flat_map(|s| s.iter()).all(|p| p.0 > first && p.0 < second + 1.0), "between the two notes");
     assert!(glyphs(&pages, '\u{E882}').is_empty());
 }
+
+#[test]
+fn lettering_follows_the_sizes_the_file_asks_for() {
+    let sizes = |points: u32| {
+        let xml = format!(
+            r#"<score-partwise><defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling>
+            <page-layout><page-height>1700</page-height><page-width>1200</page-width></page-layout>
+            <word-font font-size="{points}"/></defaults>
+            <credit><credit-words font-size="{points}" justify="center">Song</credit-words></credit>
+            <work><work-title>Song</work-title></work>
+            <part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list><part id="P1"><measure number="1">
+            <attributes><divisions>1</divisions></attributes><harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>
+            {}</measure></part></score-partwise>"#,
+            note("", "C", 4, "whole")
+        );
+        let score = import_musicxml(xml.as_bytes()).unwrap().score;
+        let pages = engrave(&score, &Options::for_score(&score)).unwrap();
+        let of = |wanted: &str| {
+            pages[0].items.iter().find_map(|i| if let Item::Text { size, text, .. } = i { (text == wanted).then_some(*size) } else { None })
+        };
+        (of("Song").unwrap(), of("C").unwrap())
+    };
+    let (small, large) = (sizes(9), sizes(18));
+    assert!(large.0 > small.0 && large.1 > small.1, "{small:?} {large:?}");
+}
+
+#[test]
+fn a_long_legal_notice_is_printed_once_at_the_end() {
+    let pages_with = |rights: &str| {
+        let whole = note("", "C", 4, "whole");
+        let measures: String = (1..=200).map(|n| format!(r#"<measure number="{n}">{whole}</measure>"#)).collect();
+        let xml = format!(
+            r#"<score-partwise><identification><rights>{rights}</rights></identification>
+            <part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list><part id="P1">{measures}</part></score-partwise>"#
+        );
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        let carries = |p: &Page| p.items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "One"));
+        (pages.iter().filter(|p| carries(p)).count(), carries(pages.last().unwrap()), pages.len())
+    };
+    let (short, on_last, pages) = pages_with("One");
+    assert!(pages > 1 && short == pages && on_last);
+    let (long, on_last, _) = pages_with("One\nTwo\nThree");
+    assert!(long == 1 && on_last);
+}
