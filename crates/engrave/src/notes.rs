@@ -133,6 +133,8 @@ pub struct Anchored<'a> {
     /// Every notehead, pitched or not, with its middle.
     pub heads: Vec<(&'a Note, f32, f32)>,
     pub outer: Point,
+    /// The height of a mark over the note.
+    pub over: f32,
 }
 
 fn value_of(event: &Event) -> NoteValue {
@@ -366,7 +368,14 @@ fn stem(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item>) {
     }
 }
 
-fn articulations(p: &Placed, top: f32, out: &mut Vec<Item>) {
+/// Where the first mark over a note goes: over the staff, the head and a stem that points up.
+fn over(p: &Placed, top: f32, beam_end: Option<f32>) -> f32 {
+    let head = y_of(top, p.high().max(8));
+    let stem = if p.up && p.has_stem() { beam_end.unwrap_or_else(|| p.stem_end(top)) } else { head };
+    head.min(stem) - 1.2
+}
+
+fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item>) {
     let above = !p.up;
     let mut step = 0.0;
     for name in &p.event.articulations {
@@ -382,23 +391,33 @@ fn articulations(p: &Placed, top: f32, out: &mut Vec<Item>) {
             out.push(Item::Glyph { x, y, code, scale: p.scale() });
             continue;
         }
-        let high = matches!(
-            name.as_str(),
-            "fermata"
-                | "breath-mark"
-                | "caesura"
-                | "strong-accent"
-                | "trill-mark"
-                | "turn"
-                | "delayed-turn"
-                | "inverted-turn"
-                | "delayed-inverted-turn"
-                | "inverted-mordent"
-                | "mordent"
-        );
+        // A turned-over fermata hangs under the staff and the note.
+        if name.starts_with("fermata") && name.ends_with("-below") {
+            let Some(code) = glyph::articulation(name, false) else { continue };
+            out.push(Item::Glyph { x: p.x, y: y_of(top, p.low().min(0)) + 1.2, code, scale: 1.0 });
+            continue;
+        }
+        let high = name.starts_with("fermata")
+            || matches!(
+                name.as_str(),
+                "up-bow"
+                    | "down-bow"
+                    | "harmonic"
+                    | "stopped"
+                    | "breath-mark"
+                    | "caesura"
+                    | "strong-accent"
+                    | "trill-mark"
+                    | "turn"
+                    | "delayed-turn"
+                    | "inverted-turn"
+                    | "delayed-inverted-turn"
+                    | "inverted-mordent"
+                    | "mordent"
+            );
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
-            y_of(top, p.high().max(8)) - 1.2 - step
+            over(p, top, beam_end) - step
         } else if above {
             y_of(top, p.high()) - 1.0 - step
         } else {
@@ -514,7 +533,7 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         if p.positions.is_empty() {
             let (x, y) = rest(p, staff, out);
             rests.push((p.event, x, y));
-            articulations(p, staff.top, out);
+            articulations(p, staff.top, None, out);
             continue;
         }
         ledgers(p, staff.top, out);
@@ -523,10 +542,16 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         if !staff.crossed.iter().any(|c| std::ptr::eq(c.0, p.event)) {
             stem(p, staff.top, ends.get(&i).copied(), out);
         }
-        articulations(p, staff.top, out);
+        articulations(p, staff.top, ends.get(&i).copied(), out);
         // The slur end sits on the side away from the stem.
         let y = y_of(staff.top, if p.up { p.low() } else { p.high() }) + if p.up { 0.8 } else { -0.8 };
-        anchored.push(Anchored { event: p.event, points, heads: drawn, outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up } });
+        anchored.push(Anchored {
+            event: p.event,
+            points,
+            heads: drawn,
+            outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up },
+            over: over(p, staff.top, ends.get(&i).copied()),
+        });
     }
     tuplets(&placed, staff.top, &beams, &ends, out);
     anchored

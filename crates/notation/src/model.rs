@@ -207,6 +207,8 @@ pub struct Event {
     pub slides: Vec<Span>,
     /// The chord is rolled, shown by a wavy line before it.
     pub arpeggio: bool,
+    /// Wavy lines after a trill: where they start and stop.
+    pub trills: Vec<Span>,
     pub beams: Vec<Span>,
     /// MusicXML names: "staccato", "accent", "fermata"…
     pub articulations: Vec<String>,
@@ -259,4 +261,6 @@ pub struct Barline {
     pub repeat: Option<String>,
     /// Volta numbers and "start", "stop" or "discontinue".
     pub ending: Option<(String, String)>,
+    /// A pause over (or under) the bar line, named as in `Event::articulations`.
+    pub fermata: Option<String>,
 }
