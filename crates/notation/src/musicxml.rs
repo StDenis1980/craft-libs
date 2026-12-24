@@ -458,8 +458,19 @@ fn barline(el: &El, log: &mut Log) -> Barline {
     bar
 }
 
+/// Laying a bar out and editing it take time with the square of what is in it, so a bar
+/// far beyond any music is refused: it would hang the program.
+const MAX_MEASURE_NOTES: usize = 4000;
+const MAX_MEASURE_MARKS: usize = 1000;
+
 fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measure, log: &mut Log) -> Read<()> {
     cursor.position = Time::ZERO;
+    if el.children("note").count() > MAX_MEASURE_NOTES {
+        return Err("the measure has too many notes");
+    }
+    if el.elements().filter(|c| matches!(c.name.as_str(), "direction" | "harmony")).count() > MAX_MEASURE_MARKS {
+        return Err("the measure has too many marks");
+    }
     for child in el.elements() {
         match child.name.as_str() {
             "note" => add_note(child, cursor, measure, log)?,
