@@ -547,7 +547,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
         w.tag("c:min").attr("val", fmt_num(m)).empty();
     }
     w.close();
-    w.tag("c:delete").attr("val", 0).empty();
+    w.tag("c:delete").attr("val", u8::from(c.y_hidden)).empty();
     w.tag("c:axPos").attr("val", val_pos).empty();
     if c.gridlines {
         w.empty("c:majorGridlines", &[]);
@@ -569,6 +569,9 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
     w.tag("c:crossAx").attr("val", AX_CAT).empty();
     w.tag("c:crosses").attr("val", "autoZero").empty();
     w.tag("c:crossBetween").attr("val", if g == Group::Area || g == Group::Scatter { "midCat" } else { "between" }).empty();
+    if let Some(m) = c.y_major.filter(|m| m.is_finite() && *m > 0.0) {
+        w.tag("c:majorUnit").attr("val", fmt_num(m)).empty();
+    }
     w.close();
 }
 
@@ -1219,6 +1222,24 @@ mod tests {
         assert_eq!(super::series_points(&c, &s, super::Group::Scatter), 1200);
         let s = Series { values: vec![Some(1.0); 600], x_values: vec![Some(1.0); 5], sizes: vec![Some(1.0); 7], ..Default::default() };
         assert_eq!(super::series_points(&c, &s, super::Group::Bubble), 612);
+    }
+
+    /// The value axis' major unit and its hidden flag survive a rebuilt part, with the axis' bounds,
+    /// and a visible axis with no fixed unit writes neither.
+    #[test]
+    fn value_axis_major_unit_and_hidden_flag_round_trip() {
+        let read = |c: &Chart| crate::chart::read::read_chart_xml(&super::chart_xml(c).0).unwrap();
+        let mut c = Chart::sample(ChartType::Column);
+        let plain = read(&c);
+        assert_eq!((plain.y_major, plain.y_hidden), (None, false));
+        c.y_min = Some(0.0);
+        c.y_max = Some(100.0);
+        c.y_major = Some(25.0);
+        c.y_hidden = true;
+        let back = read(&c);
+        assert_eq!((back.y_min, back.y_max, back.y_major, back.y_hidden), (Some(0.0), Some(100.0), Some(25.0), true));
+        c.y_major = Some(0.0);
+        assert_eq!(read(&c).y_major, None, "a unit that is not positive is not written");
     }
 
     /// The chart's text colour is written where PowerPoint keeps it (`c:txPr` on the axes, legend,
