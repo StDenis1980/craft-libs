@@ -207,6 +207,21 @@ fn clear(drawn: &[Item], x: f32, mut y: f32, width: f32, rise: f32, drop: f32, u
     y.clamp(asked - FAR, asked + FAR)
 }
 
+/// The baseline for a mark that runs under a staff from `x` for `width`, reaching `rise`
+/// above it: `y`, or lower when a sign between the staff's top and `floor` hangs further
+/// down. Lines do not count: a mark that runs across measures passes their barlines.
+fn under(drawn: &[Item], x: f32, y: f32, width: f32, rise: f32, (top, floor): (f32, f32)) -> f32 {
+    /// Further than this, the mark would read as another staff's.
+    const FAR: f32 = 9.0;
+    let lowest = drawn
+        .iter()
+        .filter(|i| matches!(i, Item::Glyph { .. }))
+        .map(covers)
+        .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && b.1 < floor)
+        .fold(y - rise - 0.2, |low, b| low.max(b.3));
+    (lowest + rise + 0.2).min(y + FAR)
+}
+
 /// The events of a measure whose beam joins two staves of the part, group by group.
 fn crossing(measure: &Measure) -> Vec<Vec<&Event>> {
     let mut open: BTreeMap<(&str, bool), Vec<&Event>> = BTreeMap::new();
@@ -624,6 +639,11 @@ impl Layout<'_> {
             let above = at.checked_sub(1).and_then(|i| Some(tops.get(i)? + 4.0 * self.staves.get(i)?.size));
             Some((top, found.size, found.number, above.unwrap_or(f32::MIN)))
         };
+        // The top of the staff below, which a low mark stays above where it can.
+        let floor = |staff: Option<u8>| {
+            let at = self.staves.iter().position(|s| s.part == p && s.number == staff.unwrap_or(1));
+            at.and_then(|at| tops.get(at + 1)).copied().unwrap_or(f32::MAX)
+        };
         // In time order: a file may write a later mark, such as a pedal release, first.
         let mut directions: Vec<_> = measure.directions.iter().collect();
         directions.sort_by_key(|d| d.onset);
@@ -694,13 +714,17 @@ impl Layout<'_> {
                     carry.octaves.insert((p, staff), OctaveLine { x: x + 3.0, y, above: *octaves > 0 });
                 }
                 DirectionKind::Pedal { mark, line } => {
-                    let point = Point { x, y: top + 4.0 * size + 3.8, stem_up: true };
+                    let y = under(out, x - 1.0, top + 4.0 * size + 3.8, 3.0, 1.0, (top, floor(direction.staff)));
+                    let point = Point { x, y, stem_up: true };
                     pedal(mark, *line, point, carry.pedals.entry(p), out);
                 }
                 DirectionKind::Wedge(kind) => {
-                    let point = Point { x, y: top + 4.0 * size + 2.5, stem_up: true };
+                    let mut point = Point { x, y: top + 4.0 * size + 2.5, stem_up: true };
                     if kind == "stop" {
                         if let Some((from, grows)) = carry.wedges.remove(&p) {
+                            // Under every note between its ends on this system.
+                            let start = if from.system == slot.system { from.point.x } else { self.left(slot.system) };
+                            point.y = under(out, start, point.y, x - start + 1.0, 0.7, (top, floor(direction.staff)));
                             hairpin(from, point, slot.system, grows, self.left(slot.system), out);
                         }
                     } else {
