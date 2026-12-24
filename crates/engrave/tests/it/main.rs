@@ -223,3 +223,24 @@ fn staves_stand_as_far_apart_as_the_file_says() {
     let far = r#"<print><staff-layout number="2"><staff-distance>150</staff-distance></staff-layout></print>"#;
     assert!(piano(far) > piano("") + 5.0);
 }
+
+#[test]
+fn a_chord_symbol_clears_the_note_under_it() {
+    let chord = "<harmony><root><root-step>G</root-step></root><kind>dominant</kind></harmony>";
+    let name = |pages: &[Page]| {
+        let found = pages.iter().flat_map(|p| &p.items).find_map(|i| match i {
+            Item::Text { y, text, .. } if text.starts_with('G') => Some(*y),
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let over = |octave: u32| {
+        let note = format!("<note><pitch><step>C</step><octave>{octave}</octave></pitch><duration>4</duration><type>whole</type></note>");
+        let pages = pages_of(&format!("{chord}{note}"), 1);
+        (name(&pages), pages.first().unwrap().heads.first().unwrap().y)
+    };
+    let (usual, _) = over(5);
+    let (raised, head) = over(7);
+    assert!(raised < usual);
+    assert!(raised < head - 0.5, "the name's baseline stands over the head");
+}

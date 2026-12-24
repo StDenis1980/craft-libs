@@ -710,10 +710,15 @@ impl Layout<'_> {
             }
         }
         for harmony in &measure.harmonies {
-            let Some((top, ..)) = row(harmony.staff) else { continue };
+            let Some((top, _, _, ceiling)) = row(harmony.staff) else { continue };
             let x = slot.note_x(spacing, harmony.onset);
             let text = chord_name(harmony);
-            out.push(Item::Text { x, y: top - 2.4, size: 1.8, anchor: Anchor::Start, bold: true, italic: false, text });
+            const SIZE: f32 = 1.8;
+            let width = text.chars().count() as f32 * 0.55 * SIZE;
+            // A name over a high note or a mark moves up, but stays out of the staff above.
+            let drawn = out.get(from..).unwrap_or_default();
+            let y = clear(drawn, x, top - 2.4, width, 0.75 * SIZE, 0.2 * SIZE, true).max(ceiling + 0.75 * SIZE + 0.2);
+            out.push(Item::Text { x, y, size: SIZE, anchor: Anchor::Start, bold: true, italic: false, text });
         }
     }
 
