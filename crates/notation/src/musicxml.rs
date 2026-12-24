@@ -605,6 +605,7 @@ fn text_sizes(root: &El, space_mm: f32, title: &str, subtitles: &[String], foote
         subtitle: credit(subtitles),
         footer: credit(footer),
         words: root.child("defaults").and_then(|d| d.child("word-font")).and_then(spaces).unwrap_or(0.0),
+        lyrics: root.child("defaults").and_then(|d| d.child("lyric-font")).and_then(spaces).unwrap_or(0.0),
     }
 }
 

@@ -49,6 +49,7 @@ pub struct TextSizes {
     pub footer: f32,
     /// Words, chord names, the composer.
     pub words: f32,
+    pub lyrics: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef, Part, Pitch, Score, TextSizes, Time};
 
 use crate::chord::chord_name;
-use crate::measure::{Spacing, space};
+use crate::measure::{Spacing, lyric_size, space};
 use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
 use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
@@ -614,7 +614,7 @@ impl Layout<'_> {
             cross.groups.get(p).into_iter().flatten().flat_map(|g| g.iter().filter(|e| e.staff == number).map(move |e| (*e, lower(g)))).collect();
         let staff = StaffNotes { top, xs, clefs, events, left: (slot.x + slot.lead) / size, width: (slot.width - slot.lead) / size, crossed: beamed };
         let mut rests = Vec::new();
-        let mut anchored = notes::draw(&staff, words / size, &mut sheet.items, &mut rests);
+        let mut anchored = notes::draw(&staff, (words / size, lyric_size(self.score)), &mut sheet.items, &mut rests);
         if let Some(drawn) = sheet.items.get_mut(from..) {
             resize(drawn, page_top, size);
         }
@@ -722,7 +722,8 @@ impl Layout<'_> {
                     if *dots > 0 {
                         out.push(Item::Glyph { x: x + scale, y, code: glyph::METRONOME_DOT, scale: 0.7 * scale });
                     }
-                    out.push(Item::Text { x: x + lead * scale, y, size: 1.7 * scale, anchor: Anchor::Start, bold: true, italic: false, text });
+                    let size = lettering(self.score, |t| t.words, 1.7);
+                    out.push(Item::Text { x: x + lead * scale, y, size: size * scale, anchor: Anchor::Start, bold: true, italic: false, text });
                 }
                 DirectionKind::OctaveShift(0) => {
                     if let Some(line) = carry.octaves.remove(&(p, staff)) {
@@ -846,7 +847,14 @@ fn pedal(mark: &str, lined: bool, at: Point, open: Entry<usize, PedalLine>, out:
     let line = |x1, y1, x2, y2| Item::Line { x1, y1, x2, y2, width: 0.12 };
     match (mark, open) {
         ("start", open) => {
-            out.push(glyph(glyph::PEDAL_DOWN, x));
+            // A file may say the same start twice, once for a sign and once for a line.
+            let drawn = out.iter().any(|i| {
+                matches!(i, Item::Glyph { x: at, y: line, code, .. }
+                    if *code == glyph::PEDAL_DOWN && (at - x).abs() < 1.0 && (line - y).abs() < 1.0)
+            });
+            if !drawn {
+                out.push(glyph(glyph::PEDAL_DOWN, x));
+            }
             if lined {
                 *open.or_insert(PedalLine { x, y }) = PedalLine { x: x + 3.0, y };
             }
