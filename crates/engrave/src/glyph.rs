@@ -7,6 +7,8 @@ pub const DOT: char = '\u{E1E7}';
 pub const REPEAT_DOT: char = '\u{E044}';
 pub const PEDAL_DOWN: char = '\u{E650}';
 pub const PEDAL_UP: char = '\u{E655}';
+/// One wave of the line after a trill.
+pub const WAVY: char = '\u{EAA4}';
 pub const METRONOME_DOT: char = '\u{ECB7}';
 
 /// The note of a tempo mark.
@@ -100,6 +102,19 @@ pub fn articulation(name: &str, above: bool) -> Option<char> {
         "staccatissimo" => pick('\u{E4A6}', '\u{E4A7}'),
         "strong-accent" => pick('\u{E4AC}', '\u{E4AD}'),
         "fermata" => '\u{E4C0}',
+        "fermata-below" => '\u{E4C1}',
+        "fermata-very-short" => '\u{E4C2}',
+        "fermata-very-short-below" => '\u{E4C3}',
+        "fermata-short" => '\u{E4C4}',
+        "fermata-short-below" => '\u{E4C5}',
+        "fermata-long" => '\u{E4C6}',
+        "fermata-long-below" => '\u{E4C7}',
+        "fermata-very-long" => '\u{E4C8}',
+        "fermata-very-long-below" => '\u{E4C9}',
+        "up-bow" => '\u{E612}',
+        "down-bow" => '\u{E610}',
+        "harmonic" => '\u{E614}',
+        "stopped" => '\u{E5E5}',
         "breath-mark" => '\u{E4CE}',
         "trill-mark" => '\u{E566}',
         "turn" | "delayed-turn" => '\u{E567}',

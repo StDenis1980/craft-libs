@@ -135,6 +135,19 @@ fn span(el: &El, kind: String) -> Span {
     Span { number: el.attr("number").and_then(|n| n.parse().ok()).unwrap_or(1), kind }
 }
 
+/// The name of a fermata: its shape, and "-below" when it is turned over.
+fn fermata(el: &El) -> String {
+    let shape = match el.text().trim() {
+        "angled" => "-short",
+        "square" => "-long",
+        "double-angled" => "-very-short",
+        "double-square" => "-very-long",
+        _ => "",
+    };
+    let below = if el.attr("type") == Some("inverted") { "-below" } else { "" };
+    format!("fermata{shape}{below}")
+}
+
 /// Slurs, ties, articulations and fermatas of one `<note>`.
 fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
     for mark in el.elements() {
@@ -148,16 +161,26 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
                 _ => {}
             },
             "articulations" => event.articulations.extend(mark.elements().map(|a| a.name.clone())),
-            "fermata" => event.articulations.push("fermata".to_string()),
+            "fermata" => event.articulations.push(fermata(mark)),
+            "technical" => {
+                for sign in mark.elements() {
+                    match sign.name.as_str() {
+                        "up-bow" | "down-bow" | "harmonic" | "stopped" => event.articulations.push(sign.name.clone()),
+                        other => log.skip(other),
+                    }
+                }
+            }
             "ornaments" => {
                 for ornament in mark.elements() {
                     match ornament.name.as_str() {
                         "trill-mark" | "turn" | "delayed-turn" | "inverted-turn" | "delayed-inverted-turn" | "mordent" | "inverted-mordent" => {
                             event.articulations.push(ornament.name.clone())
                         }
-                        // Strokes through one stem; strokes between two notes are not drawn yet.
-                        "tremolo" if ornament.attr("type").unwrap_or("single") == "single" => match ornament.text().trim() {
-                            strokes @ ("1" | "2" | "3") => event.articulations.push(format!("tremolo-{strokes}")),
+                        "wavy-line" => event.trills.push(span(ornament, ornament.attr("type").unwrap_or_default().to_string())),
+                        // Strokes through one stem, or between the note that starts and the one that stops.
+                        "tremolo" => match (ornament.attr("type").unwrap_or("single"), ornament.text().trim()) {
+                            ("single", strokes @ ("1" | "2" | "3")) => event.articulations.push(format!("tremolo-{strokes}")),
+                            (end @ ("start" | "stop"), strokes @ ("1" | "2" | "3")) => event.articulations.push(format!("tremolo-{end}-{strokes}")),
                             _ => log.skip("tremolo"),
                         },
                         other => log.skip(other),
@@ -197,6 +220,7 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
         slurs: Vec::new(),
         slides: Vec::new(),
         arpeggio: false,
+        trills: Vec::new(),
         beams: Vec::new(),
         articulations: Vec::new(),
         lyrics: Vec::new(),
@@ -235,6 +259,7 @@ fn add_note(el: &El, cursor: &mut Cursor, measure: &mut Measure, log: &mut Log) 
         previous.notes.extend(note);
         previous.slurs.append(&mut event.slurs);
         previous.articulations.append(&mut event.articulations);
+        previous.trills.append(&mut event.trills);
         previous.lyrics.append(&mut event.lyrics);
         return Ok(());
     }
@@ -422,6 +447,7 @@ fn barline(el: &El, log: &mut Log) -> Barline {
     for child in el.elements() {
         match child.name.as_str() {
             "bar-style" => bar.style = Some(child.text().trim().to_string()),
+            "fermata" => bar.fermata = Some(fermata(child)),
             "repeat" => bar.repeat = child.attr("direction").map(str::to_string),
             "ending" => {
                 bar.ending = Some((child.attr("number").unwrap_or_default().to_string(), child.attr("type").unwrap_or_default().to_string()));

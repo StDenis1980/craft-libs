@@ -281,3 +281,53 @@ fn ornaments_are_drawn_and_a_delayed_turn_follows_its_note() {
     let head = pages.first().unwrap().heads.first().unwrap().x;
     assert!(glyphs(&pages, '\u{E567}').first().unwrap().0 > head + 1.0);
 }
+
+#[test]
+fn fermatas_bow_marks_and_trill_lines_are_drawn_clear_of_the_stem() {
+    let note = |step: &str, marks: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type><notations>{marks}</notations></note>"
+        )
+    };
+    let bar = format!(
+        "{}{}{}{}<barline location=\"right\"><fermata type=\"inverted\"/></barline>",
+        note("A", "<fermata>angled</fermata>"),
+        note("G", "<fermata type=\"inverted\"/><technical><up-bow/></technical>"),
+        note("F", "<ornaments><trill-mark/><wavy-line type=\"start\"/></ornaments>"),
+        note("E", "<ornaments><wavy-line type=\"stop\"/></ornaments>"),
+    );
+    let pages = pages_of(&bar, 1);
+    for code in ['\u{E4C4}', '\u{E612}', '\u{E566}'] {
+        assert_eq!(glyphs(&pages, code).len(), 1, "{code:?}");
+    }
+    // One under its note and one under the bar line.
+    assert_eq!(glyphs(&pages, '\u{E4C1}').len(), 2);
+    assert!(glyphs(&pages, '\u{EAA4}').len() > 1);
+    let height = |code: char| glyphs(&pages, code).first().unwrap().1;
+    assert!((height('\u{EAA4}') - height('\u{E566}')).abs() < 3.0, "the line runs on from the tr");
+    let page = pages.first().unwrap();
+    let stem_tip = page.items.iter().filter_map(|i| match i {
+        Item::Line { x1, y1, x2, y2, .. } if (x1 - x2).abs() < 0.01 && (y1 - y2).abs() > 2.0 && (y1 - y2).abs() < 4.0 => Some(y1.min(*y2)),
+        _ => None,
+    });
+    let first = stem_tip.into_iter().next().unwrap();
+    assert!(glyphs(&pages, '\u{E4C4}').first().unwrap().1 < first - 0.5, "the pause stands over the stem");
+}
+
+#[test]
+fn a_tremolo_between_two_notes_has_its_strokes_and_no_tuplet_number() {
+    let note = |step: &str, end: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>2</duration><type>half</type>\
+             <time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>\
+             <notations><ornaments><tremolo type=\"{end}\">3</tremolo></ornaments></notations></note>"
+        )
+    };
+    let pages = pages_of(&format!("{}{}", note("C", "start"), note("E", "stop")), 1);
+    let page = pages.first().unwrap();
+    let strokes: Vec<_> = page.items.iter().filter_map(|i| if let Item::Polygon(points) = i { Some(points) } else { None }).collect();
+    assert_eq!(strokes.len(), 3);
+    let (first, second) = (page.heads.first().unwrap().x, page.heads.last().unwrap().x);
+    assert!(strokes.iter().flat_map(|s| s.iter()).all(|p| p.0 > first && p.0 < second + 1.0), "between the two notes");
+    assert!(glyphs(&pages, '\u{E882}').is_empty());
+}

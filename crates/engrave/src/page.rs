@@ -43,6 +43,8 @@ struct Carry {
     slurs: HashMap<(usize, String, u8), Open>,
     /// Open slides by part and number: a slide may end on the other staff.
     slides: HashMap<(usize, u8), Open>,
+    /// Open wavy lines of trills by part and number.
+    trills: HashMap<(usize, u8), Open>,
     wedges: HashMap<usize, (Open, bool)>,
     pedals: BTreeMap<usize, PedalLine>,
     /// Open octave lines by part and staff; `y` is kept from the system's top between lines.
@@ -515,6 +517,29 @@ impl Layout<'_> {
                     }
                 }
             }
+            for trill in &a.event.trills {
+                let key = (part, trill.number);
+                // After the "tr" of the note that starts it.
+                let marked = a.event.articulations.iter().any(|n| n == "trill-mark");
+                let Some(x) = a.points.first().map(|p| p.1.x) else { continue };
+                if trill.kind == "start" {
+                    let at = Point { x: x + if marked { 1.4 } else { -0.6 }, y: a.over, stem_up: true };
+                    carry.trills.insert(key, Open { point: at, system: slot.system });
+                } else if trill.kind == "stop"
+                    && let Some(from) = carry.trills.remove(&key)
+                {
+                    // A line that stops on its own note still shows.
+                    // Before a last note that stands higher than the line, not through it.
+                    let reach = if from.system == slot.system && a.over < from.point.y - 0.5 { -0.6 } else { 0.6 };
+                    let end = (x + reach).max(if from.system == slot.system { from.point.x + 2.0 } else { 0.0 });
+                    if from.system == slot.system {
+                        wavy(from.point.x, end, from.point.y, &mut sheet.items);
+                    } else {
+                        wavy(from.point.x, bounds.1, from.point.y, &mut sheet.earlier);
+                        wavy(bounds.0, end, a.over, &mut sheet.items);
+                    }
+                }
+            }
             if a.event.arpeggio {
                 arpeggio(a, &mut sheet.items);
             }
@@ -601,6 +626,7 @@ impl Layout<'_> {
             a.points.iter_mut().for_each(|(_, p)| fit(&mut p.x, &mut p.y));
             a.heads.iter_mut().for_each(|h| fit(&mut h.1, &mut h.2));
             fit(&mut a.outer.x, &mut a.outer.y);
+            fit(&mut 0.0, &mut a.over);
         }
         rests.iter_mut().for_each(|r| fit(&mut r.1, &mut r.2));
         for &(event, up) in &staff.crossed {
@@ -758,6 +784,14 @@ impl Layout<'_> {
             let size = self.staves.iter().rev().find(|s| s.part == p).map_or(1.0, |s| s.size);
             let bottom = b + 4.0 * size;
             end_bar(style("right"), right, a, bottom, last, out);
+            for (location, x) in [("right", right), ("left", slot.x)] {
+                let Some(name) = style(location).and_then(|b| b.fermata.as_deref()) else { continue };
+                let below = name.ends_with("-below");
+                let Some(code) = glyph::articulation(name, !below) else { continue };
+                // Centred on the line, clear of its staff.
+                let y = if below { bottom + 1.5 } else { a - 1.0 };
+                out.push(Item::Glyph { x: x - 1.2, y, code, scale: 1.0 });
+            }
             if style("left").is_some_and(|l| l.repeat.is_some()) {
                 out.push(Item::Line { x1: slot.x + 0.2, y1: a, x2: slot.x + 0.2, y2: bottom, width: 0.5 });
                 out.push(Item::Line { x1: slot.x + 0.9, y1: a, x2: slot.x + 0.9, y2: bottom, width: 0.16 });
@@ -850,6 +884,18 @@ fn hairpin(from: Open, to: Point, system: usize, grows: bool, left: f32, out: &m
     let end = to.x.max(start + 2.0);
     for sign in [-1.0, 1.0] {
         out.push(Item::Line { x1: start, y1: to.y + sign * a, x2: end, y2: to.y + sign * b, width: 0.12 });
+    }
+}
+
+/// The wavy line that carries a trill on, from `x` to `end`.
+fn wavy(mut x: f32, end: f32, y: f32, out: &mut Vec<Item>) {
+    // As many waves as fit; a line cannot be wider than a page.
+    for _ in 0..200 {
+        if x >= end {
+            break;
+        }
+        out.push(Item::Glyph { x, y, code: glyph::WAVY, scale: 1.0 });
+        x += 1.0;
     }
 }
 
