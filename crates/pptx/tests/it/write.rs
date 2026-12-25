@@ -344,3 +344,30 @@ fn templates_and_shows_differ_in_the_main_content_type() {
         assert_eq!(craft_pptx::import(&bytes, &Plain).unwrap().slides.len(), 1);
     }
 }
+
+/// The shapes of a SmartArt drawing keep a centred text centred: the cached drawing has no theme
+/// default to say so, and a reader would draw the text at the top of each box.
+#[test]
+fn smartart_drawing_text_keeps_its_middle_anchor() {
+    let mut p = deck();
+    let child = Xfrm::new(0.0, 0.0, 200.0, 100.0);
+    let boxed = |id: u32, x: f64| Shape {
+        id: ShapeId(id),
+        xfrm: Some(Xfrm::new(x, 0.0, 90.0, 60.0)),
+        text: Some(TextBody::from_text("Step")),
+        ..Default::default()
+    };
+    let group = Shape {
+        xfrm: Some(child),
+        kind: ShapeKind::Group { children: vec![boxed(9001, 0.0), boxed(9002, 100.0)], child },
+        diagram: Some(craft_pptx::Diagram { kind: "process".into(), imported: true, ..Default::default() }),
+        ..Default::default()
+    };
+    add(&mut p, group);
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).unwrap();
+    let name = pkg.names().into_iter().find(|n| n.contains("diagrams/drawing")).expect("a drawing part");
+    let xml = part(&bytes, name);
+    assert_eq!(xml.matches("<dsp:txBody>").count(), 2, "{xml}");
+    assert_eq!(xml.matches(r#"anchor="ctr""#).count(), 2, "{xml}");
+}

@@ -570,7 +570,15 @@ fn diagram(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, d:
             style_tag(&mut dw, st, "dsp:style");
         }
         if let Some(tb) = &c.text {
-            dml::text_body(&mut dw, &mut Snk(x, &mut dout), "dsp:txBody", tb, false);
+            // A text without an anchor sits in the middle in the model; this part has no theme
+            // default to fall back on, and a reader without one puts it at the top.
+            if tb.body.anchor.is_none() && !c.text_box {
+                let mut tb = tb.clone();
+                tb.body.anchor = Some(crate::text::Anchor::Middle);
+                dml::text_body(&mut dw, &mut Snk(x, &mut dout), "dsp:txBody", &tb, false);
+            } else {
+                dml::text_body(&mut dw, &mut Snk(x, &mut dout), "dsp:txBody", tb, false);
+            }
         }
         dw.close();
     }
