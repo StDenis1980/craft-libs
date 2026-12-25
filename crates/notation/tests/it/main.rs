@@ -106,6 +106,11 @@ fn hostile_input_sweep() {
     ] {
         assert!(import_musicxml(DUET.replacen(from, &to, 1).as_bytes()).is_err(), "{to}");
     }
+    // A bar no music has would hang the layout and every edit.
+    for element in ["<note><rest/><duration>0</duration></note>", "<direction><direction-type><words>a</words></direction-type></direction>"] {
+        let crowded = DUET.replacen("</measure>", &format!("{}</measure>", element.repeat(5000)), 1);
+        assert!(import_musicxml(crowded.as_bytes()).is_err(), "{element}");
+    }
 }
 
 #[test]

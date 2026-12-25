@@ -47,6 +47,12 @@ fn extras(event: &Event) -> (f32, f32) {
     (left, f32::from(event.dots.min(3)) * 0.6)
 }
 
+/// The size of the syllables: the file's where it names a usable one.
+pub fn lyric_size(score: &Score) -> f32 {
+    let asked = score.page.map_or(0.0, |p| p.text.lyrics);
+    if (1.0..=4.0).contains(&asked) { asked } else { 1.6 }
+}
+
 /// The width of the event's widest syllable, its hyphen included.
 fn lyric_width(event: &Event) -> f32 {
     let chars = event.lyrics.iter().map(|l| l.text.chars().count() + if l.syllabic == "begin" || l.syllabic == "middle" { 2 } else { 0 });
@@ -55,6 +61,8 @@ fn lyric_width(event: &Event) -> f32 {
 
 /// The spacing of measure `index` over all parts.
 pub fn space(score: &Score, index: usize) -> Spacing {
+    // Syllables are measured at 1.6 staff spaces; a file's larger ones need more room.
+    let lettering = lyric_size(score) / 1.6;
     // Onset -> (room before the column, room the column's contents need after it).
     let mut marks: BTreeMap<Time, (f32, f32)> = BTreeMap::new();
     let mut end = Time::ZERO;
@@ -70,7 +78,7 @@ pub fn space(score: &Score, index: usize) -> Spacing {
             mark.0 = mark.0.max(left);
             mark.1 = mark.1.max(right);
             let width = words.entry(event.onset).or_default();
-            *width = width.max(lyric_width(event));
+            *width = width.max(lyric_width(event) * lettering);
             end = end.max(event.onset.checked_add(event.duration).unwrap_or(event.onset));
         }
         for harmony in &measure.harmonies {

@@ -543,17 +543,17 @@ fn tuplets(placed: &[Placed], top: f32, beams: &[Vec<usize>], ends: &BTreeMap<us
     }
 }
 
-fn lyrics(p: &Placed, baseline: f32, out: &mut Vec<Item>) {
+fn lyrics(p: &Placed, (baseline, size): (f32, f32), out: &mut Vec<Item>) {
     for (line, lyric) in p.event.lyrics.iter().take(4).enumerate() {
         let hyphen = matches!(lyric.syllabic.as_str(), "begin" | "middle");
         let text = if hyphen { format!("{} -", lyric.text) } else { lyric.text.clone() };
-        let y = baseline + line as f32 * 1.8;
-        out.push(Item::Text { x: p.x + 0.6, y, size: 1.6, anchor: Anchor::Middle, bold: false, italic: false, text });
+        let y = baseline + line as f32 * 1.125 * size;
+        out.push(Item::Text { x: p.x + 0.6, y, size, anchor: Anchor::Middle, bold: false, italic: false, text });
     }
 }
 
 /// Draws one staff's events and returns where curves can attach to them.
-pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>, rests: &mut Vec<(&'a Event, f32, f32)>) -> Vec<Anchored<'a>> {
+pub fn draw<'a>(staff: &StaffNotes<'a>, lyric: (f32, f32), out: &mut Vec<Item>, rests: &mut Vec<(&'a Event, f32, f32)>) -> Vec<Anchored<'a>> {
     let mut placed = place(staff);
     let mut ends = BTreeMap::new();
     let beams = beam_groups(&placed, &staff.crossed);
@@ -565,7 +565,7 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric_baseline: f32, out: &mut Vec<Item>
         if p.event.hidden {
             continue;
         }
-        lyrics(p, lyric_baseline, out);
+        lyrics(p, lyric, out);
         if p.positions.is_empty() {
             let (x, y) = rest(p, staff, out);
             rests.push((p.event, x, y));

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use craft_xml::{El, Options};
 
-use crate::model::PageSetup;
+use crate::model::{PageSetup, TextSizes};
 use crate::{
     Barline, Change, ChangeKind, Degree, Direction, DirectionKind, Event, Harmony, Lyric, Measure, Note, NoteValue, Part, Pitch, PitchClass, Score,
     Span, Step, Time,
@@ -458,8 +458,19 @@ fn barline(el: &El, log: &mut Log) -> Barline {
     bar
 }
 
+/// Laying a bar out and editing it take time with the square of what is in it, so a bar
+/// far beyond any music is refused: it would hang the program.
+const MAX_MEASURE_NOTES: usize = 4000;
+const MAX_MEASURE_MARKS: usize = 1000;
+
 fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Measure, log: &mut Log) -> Read<()> {
     cursor.position = Time::ZERO;
+    if el.children("note").count() > MAX_MEASURE_NOTES {
+        return Err("the measure has too many notes");
+    }
+    if el.elements().filter(|c| matches!(c.name.as_str(), "direction" | "harmony")).count() > MAX_MEASURE_MARKS {
+        return Err("the measure has too many marks");
+    }
     for child in el.elements() {
         match child.name.as_str() {
             "note" => add_note(child, cursor, measure, log)?,
@@ -570,7 +581,32 @@ fn page_setup(root: &El) -> Option<PageSetup> {
     let size = |name: &str| scaling.and_then(|s| spaces(s, name));
     // `millimeters` per `tenths`; `spaces` has divided both by ten, and a space is ten tenths.
     let space_mm = size("millimeters").zip(size("tenths")).filter(|(_, t)| *t > 0.0).map_or(0.0, |(mm, t)| mm / t * 10.0);
-    Some(PageSetup { space_mm, width: spaces(page, "page-width")?, height: spaces(page, "page-height")?, margin, system_distance })
+    let width = spaces(page, "page-width")?;
+    let height = spaces(page, "page-height")?;
+    Some(PageSetup { space_mm, width, height, margin, system_distance, text: TextSizes::default() })
+}
+
+/// The sizes of the file's words and first-page credits, which it gives in points.
+fn text_sizes(root: &El, space_mm: f32, title: &str, subtitles: &[String], footer: &[String]) -> TextSizes {
+    let spaces = |el: &El| {
+        let points = el.attr("font-size")?.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
+        (space_mm > 0.0).then(|| points * 25.4 / 72.0 / space_mm)
+    };
+    let credit = |wanted: &[String]| {
+        let first_page = root.children("credit").filter(|c| c.attr("page").is_none_or(|p| p == "1"));
+        first_page
+            .filter_map(|c| c.child("credit-words"))
+            .find(|w| w.text().lines().any(|line| wanted.iter().any(|t| t == line.trim())))
+            .and_then(spaces)
+            .unwrap_or(0.0)
+    };
+    TextSizes {
+        title: credit(&[title.to_string()]),
+        subtitle: credit(subtitles),
+        footer: credit(footer),
+        words: root.child("defaults").and_then(|d| d.child("word-font")).and_then(spaces).unwrap_or(0.0),
+        lyrics: root.child("defaults").and_then(|d| d.child("lyric-font")).and_then(spaces).unwrap_or(0.0),
+    }
 }
 
 /// The most an `.mxl` archive may hold, and the most its score may expand to.
@@ -621,5 +657,6 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     }
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
     let (subtitles, footer) = credits(&root, &title);
-    Ok(Import { score: Score { page: page_setup(&root), title, subtitles, footer, composer: composer(&root), parts }, skipped })
+    let page = page_setup(&root).map(|p| PageSetup { text: text_sizes(&root, p.space_mm, &title, &subtitles, &footer), ..p });
+    Ok(Import { score: Score { page, title, subtitles, footer, composer: composer(&root), parts }, skipped })
 }

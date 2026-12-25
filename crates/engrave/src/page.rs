@@ -4,10 +4,10 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
-use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef, Part, Pitch, Score, Time};
+use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef, Part, Pitch, Score, TextSizes, Time};
 
 use crate::chord::chord_name;
-use crate::measure::{Spacing, space};
+use crate::measure::{Spacing, lyric_size, space};
 use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
 use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
@@ -614,7 +614,7 @@ impl Layout<'_> {
             cross.groups.get(p).into_iter().flatten().flat_map(|g| g.iter().filter(|e| e.staff == number).map(move |e| (*e, lower(g)))).collect();
         let staff = StaffNotes { top, xs, clefs, events, left: (slot.x + slot.lead) / size, width: (slot.width - slot.lead) / size, crossed: beamed };
         let mut rests = Vec::new();
-        let mut anchored = notes::draw(&staff, words / size, &mut sheet.items, &mut rests);
+        let mut anchored = notes::draw(&staff, (words / size, lyric_size(self.score)), &mut sheet.items, &mut rests);
         if let Some(drawn) = sheet.items.get_mut(from..) {
             resize(drawn, page_top, size);
         }
@@ -698,9 +698,10 @@ impl Layout<'_> {
                     let y = match (below, measure.harmonies.is_empty()) {
                         (true, _) => top + 4.0 * size + if lead.is_some() { 2.8 * scale } else { 2.6 },
                         (false, true) => top - 1.6 * scale,
-                        (false, false) => top - 4.4,
+                        (false, false) => top - 2.6 - lettering(self.score, |t| t.words, 1.8),
                     };
-                    let size = scale * if *bold { 2.0 } else { 1.7 };
+                    let words = lettering(self.score, |t| t.words, 1.7);
+                    let size = scale * words * if *bold { 1.15 } else { 1.0 };
                     let width = text.chars().count() as f32 * 0.55 * size;
                     // Words moved off the notes stay out of the staff above.
                     let y = clear(drawn, x, y, width, 0.75 * size, 0.2 * size, !*below).max(ceiling + 0.75 * size + 0.2);
@@ -721,7 +722,8 @@ impl Layout<'_> {
                     if *dots > 0 {
                         out.push(Item::Glyph { x: x + scale, y, code: glyph::METRONOME_DOT, scale: 0.7 * scale });
                     }
-                    out.push(Item::Text { x: x + lead * scale, y, size: 1.7 * scale, anchor: Anchor::Start, bold: true, italic: false, text });
+                    let size = lettering(self.score, |t| t.words, 1.7);
+                    out.push(Item::Text { x: x + lead * scale, y, size: size * scale, anchor: Anchor::Start, bold: true, italic: false, text });
                 }
                 DirectionKind::OctaveShift(0) => {
                     if let Some(line) = carry.octaves.remove(&(p, staff)) {
@@ -763,12 +765,12 @@ impl Layout<'_> {
             let Some((top, _, _, ceiling)) = row(harmony.staff) else { continue };
             let x = slot.note_x(spacing, harmony.onset);
             let text = chord_name(harmony);
-            const SIZE: f32 = 1.8;
-            let width = text.chars().count() as f32 * 0.55 * SIZE;
+            let size = lettering(self.score, |t| t.words, 1.8);
+            let width = text.chars().count() as f32 * 0.55 * size;
             // A name over a high note or a mark moves up, but stays out of the staff above.
             let drawn = out.get(from..).unwrap_or_default();
-            let y = clear(drawn, x, top - 2.4, width, 0.75 * SIZE, 0.2 * SIZE, true).max(ceiling + 0.75 * SIZE + 0.2);
-            out.push(Item::Text { x, y, size: SIZE, anchor: Anchor::Start, bold: true, italic: false, text });
+            let y = clear(drawn, x, top - 2.4, width, 0.75 * size, 0.2 * size, true).max(ceiling + 0.75 * size + 0.2);
+            out.push(Item::Text { x, y, size, anchor: Anchor::Start, bold: false, italic: false, text });
         }
     }
 
@@ -845,7 +847,14 @@ fn pedal(mark: &str, lined: bool, at: Point, open: Entry<usize, PedalLine>, out:
     let line = |x1, y1, x2, y2| Item::Line { x1, y1, x2, y2, width: 0.12 };
     match (mark, open) {
         ("start", open) => {
-            out.push(glyph(glyph::PEDAL_DOWN, x));
+            // A file may say the same start twice, once for a sign and once for a line.
+            let drawn = out.iter().any(|i| {
+                matches!(i, Item::Glyph { x: at, y: line, code, .. }
+                    if *code == glyph::PEDAL_DOWN && (at - x).abs() < 1.0 && (line - y).abs() < 1.0)
+            });
+            if !drawn {
+                out.push(glyph(glyph::PEDAL_DOWN, x));
+            }
             if lined {
                 *open.or_insert(PedalLine { x, y }) = PedalLine { x: x + 3.0, y };
             }
@@ -1170,27 +1179,56 @@ fn opening(layout: &Layout, carry: &mut Carry) {
     }
 }
 
+/// The size of some lettering: the file's where it names a usable one, else `usual`.
+fn lettering(score: &Score, pick: impl Fn(&TextSizes) -> f32, usual: f32) -> f32 {
+    let asked = score.page.map_or(0.0, |p| pick(&p.text));
+    if (1.0..=10.0).contains(&asked) { asked } else { usual }
+}
+
 /// The title block; returns the room it takes below the top margin.
 fn titles(score: &Score, options: &Options, out: &mut Vec<Item>) -> f32 {
     let text = |x: f32, y: f32, size: f32, anchor, bold, text: &str| Item::Text { x, y, size, anchor, bold, italic: false, text: text.to_string() };
     let middle = options.width / 2.0;
-    out.push(text(middle, options.margin + 3.5, 3.8, Anchor::Middle, true, &score.title));
-    let mut y = options.margin + 3.5;
+    let title = lettering(score, |t| t.title, 3.8);
+    let subtitle = lettering(score, |t| t.subtitle, 1.9);
+    let composer = lettering(score, |t| t.words, 1.7);
+    let first = options.margin + 0.92 * title;
+    out.push(text(middle, first, title, Anchor::Middle, false, &score.title));
+    let mut y = first;
     for line in &score.subtitles {
-        y += 2.8;
-        out.push(text(middle, y, 1.9, Anchor::Middle, false, line));
+        y += 1.5 * subtitle;
+        out.push(text(middle, y, subtitle, Anchor::Middle, false, line));
     }
-    out.push(text(options.width - options.margin, y + 3.5, 1.7, Anchor::End, false, &score.composer));
-    y - options.margin + 6.5
+    out.push(text(options.width - options.margin, y + 2.0 * composer, composer, Anchor::End, false, &score.composer));
+    y - options.margin + 2.0 * composer + 3.0
+}
+
+/// Whether the foot of the score is a long legal notice, which is printed once, at the end,
+/// and not on every page.
+fn printed_once(footer: &[String]) -> bool {
+    footer.len() > 2
+}
+
+/// The room the foot lines take from the music of a page that carries them.
+fn foot_room(score: &Score) -> f32 {
+    score.footer.len() as f32 * 1.35 * lettering(score, |t| t.footer, 1.2)
+}
+
+/// The baseline of the lowest foot line; it lies in the foot margin.
+fn foot_line(score: &Score, options: &Options) -> f32 {
+    let size = lettering(score, |t| t.footer, 1.2);
+    (options.height - options.margin + 1.7 * size).min(options.height - 0.5 * size)
 }
 
 /// The foot lines of a page, and its number after the first.
-fn page_marks(score: &Score, options: &Options, number: usize, out: &mut Vec<Item>) {
-    let bottom = options.height - options.margin;
-    for (i, line) in score.footer.iter().rev().enumerate() {
-        let y = bottom + 2.0 - i as f32 * 1.6;
+fn page_marks(score: &Score, options: &Options, number: usize, last: bool, out: &mut Vec<Item>) {
+    let size = lettering(score, |t| t.footer, 1.2);
+    let foot = foot_line(score, options);
+    let lines = if last || !printed_once(&score.footer) { score.footer.as_slice() } else { &[] };
+    for (i, line) in lines.iter().rev().enumerate() {
+        let y = foot - i as f32 * 1.35 * size;
         let text = line.clone();
-        out.push(Item::Text { x: options.width / 2.0, y, size: 1.2, anchor: Anchor::Middle, bold: false, italic: false, text });
+        out.push(Item::Text { x: options.width / 2.0, y, size, anchor: Anchor::Middle, bold: false, italic: false, text });
     }
     if number > 1 {
         let (x, anchor) = if number.is_multiple_of(2) { (options.margin, Anchor::Start) } else { (options.width - options.margin, Anchor::End) };
@@ -1258,7 +1296,8 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     opening(&layout, &mut carry);
     let mut title = Sheet::default();
     let first = options.margin + titles(score, options, &mut title.items);
-    let bottom = options.height - options.margin - score.footer.len() as f32 * 1.6;
+    let once = printed_once(&score.footer);
+    let bottom = options.height - options.margin - if once { 0.0 } else { foot_room(score) };
     // Which systems share a page, and where each sits on it.
     let advance = layout.advance();
     let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m.first().copied().unwrap_or(0))).collect();
@@ -1300,6 +1339,18 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
             page.push((number, top));
         }
     }
+    // A notice printed once needs its room on the last page only: the last system moves on
+    // where it would run into it.
+    if once && let Some(page) = filled.last_mut() {
+        let notice = foot_line(score, options) - foot_room(score);
+        let crowded = page.last().is_some_and(|&(n, top)| top + depth(n) + usual > notice);
+        if crowded
+            && page.len() > 1
+            && let Some((number, _)) = page.pop()
+        {
+            filled.push(vec![(number, options.margin)]);
+        }
+    }
     let mut pages: Vec<Page> = Vec::new();
     let mut sheet = title;
     for (index, numbers) in filled.iter().enumerate() {
@@ -1323,7 +1374,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
                 None => sheet.items.extend(halves),
             }
         }
-        page_marks(score, options, index + 1, &mut sheet.items);
+        page_marks(score, options, index + 1, index + 1 == filled.len(), &mut sheet.items);
         pages.push(Page { items: std::mem::take(&mut sheet.items), heads: std::mem::take(&mut sheet.heads) });
     }
     Ok(pages)

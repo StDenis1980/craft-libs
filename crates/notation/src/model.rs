@@ -37,6 +37,19 @@ pub struct PageSetup {
     pub margin: f32,
     /// From the bottom of one system to the top of the next; 0 if the file does not say.
     pub system_distance: f32,
+    /// The text sizes the file asks for.
+    pub text: TextSizes,
+}
+
+/// The sizes of a score's lettering in staff spaces; 0 where the file does not say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextSizes {
+    pub title: f32,
+    pub subtitle: f32,
+    pub footer: f32,
+    /// Words, chord names, the composer.
+    pub words: f32,
+    pub lyrics: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
