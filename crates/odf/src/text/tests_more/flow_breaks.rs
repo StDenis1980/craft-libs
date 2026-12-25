@@ -468,3 +468,17 @@ fn a_row_free_to_break_stays_so_over_the_default_style() {
     }
     assert_eq!(keeps(&import(&export(&d).unwrap()).unwrap()), [false, true], "after an edit and a save");
 }
+
+#[test]
+fn a_table_in_a_cell_is_written_without_a_share_of_the_text_width() {
+    // A nested table narrower than the page: its width as a share of the page's text width would
+    // be read, by LibreOffice, as a share of the cell, and shrink it.
+    let styles = r#"<style:style style:name="Out" style:family="table"><style:table-properties style:width="6in" table:align="left"/></style:style><style:style style:name="In" style:family="table"><style:table-properties style:width="2in" table:align="left"/></style:style>"#;
+    let body = r#"<table:table table:style-name="Out"><table:table-column/><table:table-row><table:table-cell><table:table table:style-name="In"><table:table-column table:number-columns-repeated="2"/><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table><text:p>after</text:p></table:table-cell></table:table-row></table:table>"#;
+    let d = doc(styles, body);
+    let c = content_of(&crate::text::tests::export_model(&d).unwrap());
+    let inner_at = c.find("Table2\" style:family=\"table\"").expect("a style for the inner table");
+    let inner_style = &c[inner_at..c[inner_at..].find("/></style:style>").map_or(c.len(), |e| inner_at + e)];
+    assert!(!inner_style.contains("rel-width"), "{inner_style}");
+    assert!(inner_style.contains(r#"table:align="left""#), "{inner_style}");
+}

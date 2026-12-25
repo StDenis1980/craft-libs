@@ -1,6 +1,6 @@
 //! Tables written (ODF 1.3 §9.1): columns, rows, cells and their borders, padding and shading.
 
-use super::{Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
+use super::{Align, Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
 
 /// Word's default cell margins (top, left, bottom, right), points.
 pub(in crate::text) const WORD_CELL_MARGINS: [f32; 4] = [0.0, 5.4, 0.0, 5.4];
@@ -146,7 +146,11 @@ impl Writer {
             vec![468.0 / cols as f32; cols]
         };
         self.tables.push(widths);
-        self.table_looks.push(t.extra.as_ref().map(|x| (x.align, x.width_pct.filter(|p| *p < 100.0))).unwrap_or_default());
+        // A table inside a cell is as wide as its columns, left aligned: its percentage is of the
+        // page's text width, and a reader takes `style:rel-width` of a nested table as a share of
+        // the cell it is in (LibreOffice), which shrinks it.
+        let look = t.extra.as_ref().map(|x| (x.align, x.width_pct.filter(|p| *p < 100.0))).unwrap_or_default();
+        self.table_looks.push(if depth > 0 { (look.0.or(Some(Align::Left)), None) } else { look });
         // Its first paragraph starting a page: the table does (§20.191).
         let first = t.rows.first().and_then(|r| r.first()).and_then(|c| c.blocks.first());
         self.table_spaces.push(t.extra.as_ref().map(|x| x.space).unwrap_or_default());
