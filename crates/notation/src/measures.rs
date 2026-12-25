@@ -101,17 +101,35 @@ pub(crate) fn append(text: &str) -> Option<String> {
             }
             measure.push_str(&measure_rest(length, staff, end.staves));
         }
-        // The final barline goes to the new end.
+        // The final barline goes to the new end. Where it also closes a volta or carries a
+        // sign, only its heavy line moves.
+        let mut left = String::new();
         if let Some(bar) = &end.final_bar {
-            measure.push_str(&format!("      {}\n", text.get(bar.clone())?));
+            let bar = text.get(bar.clone())?;
+            let (kept, moved) = split_bar(bar)?;
+            left = kept;
+            measure.push_str(&format!("      {moved}\n"));
         }
         measure.push_str("    </measure>");
         out.insert_str(end.last.end, &measure);
         if let Some(bar) = end.final_bar {
-            out.replace_range(bar, "");
+            out.replace_range(bar, &left);
         }
     }
     Some(out)
+}
+
+/// What stays of a final barline when a measure follows it, and what goes to the new end.
+fn split_bar(bar: &str) -> Option<(String, String)> {
+    if !["<ending", "<segno", "<coda", "<fermata", "<wavy-line"].iter().any(|t| bar.contains(t)) {
+        return Some((String::new(), bar.to_string()));
+    }
+    let start = bar.find("<bar-style")?;
+    let end = bar.get(start..)?.find("</bar-style>")? + start + "</bar-style>".len();
+    let style = bar.get(start..end)?;
+    let mut kept = bar.to_string();
+    kept.replace_range(start..end, "");
+    Some((kept, format!("<barline location=\"right\">{style}</barline>")))
 }
 
 /// The text without the last measure of every part, if no part has a note there.
@@ -122,15 +140,24 @@ pub(crate) fn remove_last(text: &str) -> Option<String> {
     for (end, measures) in ends.into_iter().zip(ranges).rev() {
         let [.., before, last] = measures.as_slice() else { return None };
         let gone = text.get(last.clone())?;
-        // Anything but rests would be lost, attributes and repeats included.
-        if gone.contains("<pitch") || gone.contains("<unpitched") || gone.contains("<attributes") || gone.contains("<repeat") {
+        // Anything but rests would be lost: attributes, repeats, voltas, words and chords.
+        if ["<pitch", "<unpitched", "<attributes", "<repeat", "<ending", "<direction", "<harmony"].iter().any(|t| gone.contains(t)) {
             return None;
         }
         out.replace_range(before.end..last.end, "");
         if let Some(bar) = end.final_bar {
             let bar = text.get(bar)?;
             let at = out.get(..before.end)?.rfind("</measure>")?;
-            out.insert_str(at, &format!("  {bar}\n    "));
+            // A barline that closes a volta there takes the heavy line back into it.
+            let standing = out.get(before.start..at).and_then(last_barline).map(|r| r.start + before.start..r.end + before.start);
+            match (standing, bar.find("<bar-style"), bar.find("</bar-style>")) {
+                (Some(standing), Some(from), Some(to)) => {
+                    let style = bar.get(from..to + "</bar-style>".len())?;
+                    let open = out.get(standing.clone())?.find('>')? + 1;
+                    out.insert_str(standing.start + open, style);
+                }
+                _ => out.insert_str(at, &format!("  {bar}\n    ")),
+            }
         }
     }
     Some(out)

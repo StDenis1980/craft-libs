@@ -326,3 +326,85 @@ fn a_rest_takes_the_place_of_a_whole_chord() {
     editor.undo().unwrap();
     assert_eq!(text(&editor), chord);
 }
+
+/// Two parts: tempo and a worded dynamic in the top one, a volta under a final barline, two
+/// verses numbered as some programs number them.
+const RICH: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part><score-part id="P2"><part-name>Voice</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type><sound tempo="96"/></direction>
+    <direction placement="above"><direction-type><words>dolce</words></direction-type><direction-type><dynamics><p/></dynamics></direction-type><sound dynamics="54"/></direction>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+  </measure>
+  <measure number="2">
+    <note><rest measure="yes"/><duration>4</duration></note>
+    <barline location="right"><bar-style>light-heavy</bar-style><ending number="1" type="discontinue"/></barline>
+  </measure>
+</part>
+<part id="P2">
+  <measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><lyric number="part2verse1" default-y="-80"><syllabic>single</syllabic><text>one</text><extend/></lyric><lyric number="part2verse2"><syllabic>single</syllabic><text>two</text></lyric></note>
+  </measure>
+  <measure number="2">
+    <note><rest measure="yes"/><duration>4</duration></note>
+    <barline location="right"><bar-style>light-heavy</bar-style><ending number="1" type="discontinue"/></barline>
+  </measure>
+</part></score-partwise>"#;
+
+fn saved(editor: &Editor) -> String {
+    String::from_utf8(editor.save().unwrap()).unwrap()
+}
+
+#[test]
+fn a_dynamic_changes_inside_its_direction_and_the_words_stay() {
+    for (mark, left) in [(Some("f"), "<dynamics><f/></dynamics>"), (None, "<words>dolce</words>")] {
+        let mut editor = Editor::open(RICH.into()).unwrap();
+        editor.set_dynamic(at(0, 0), mark).unwrap();
+        let text = saved(&editor);
+        assert!(text.contains("<words>dolce</words>") && text.contains(left) && text.contains(r#"placement="above""#), "{text}");
+        assert!(!text.contains("<p/>") && !text.contains("dynamics=\"54\""), "{text}");
+    }
+}
+
+#[test]
+fn a_typed_syllable_replaces_the_first_verse_however_it_is_numbered() {
+    let mut editor = Editor::open(RICH.into()).unwrap();
+    editor.set_lyric(NoteRef { part: 1, measure: 0, note: 0 }, "uno").unwrap();
+    let text = saved(&editor);
+    assert!(!text.contains("<text>one</text>"), "{text}");
+    assert_eq!(text.matches("<lyric ").count(), 2, "{text}");
+    assert!(text.contains(r#"<lyric number="part2verse1" default-y="-80"><syllabic>single</syllabic><text>uno</text><extend/></lyric>"#), "{text}");
+}
+
+#[test]
+fn an_added_measure_leaves_the_volta_where_it_ends_and_takes_the_heavy_line() {
+    let mut editor = Editor::open(RICH.into()).unwrap();
+    editor.append_measure().unwrap();
+    for part in &editor.import().score.parts {
+        assert_eq!(part.measures.len(), 3);
+    }
+    let text = saved(&editor);
+    let last = text.rsplit("<measure ").next().unwrap();
+    assert!(last.contains("light-heavy") && !last.contains("<ending"), "{text}");
+    editor.remove_last_measure().unwrap();
+    assert_eq!(saved(&editor), RICH, "and gives it back");
+}
+
+#[test]
+fn a_last_measure_that_closes_a_volta_or_says_something_is_not_removed() {
+    let mut editor = Editor::open(RICH.into()).unwrap();
+    assert!(editor.remove_last_measure().is_err());
+    assert_eq!(saved(&editor), RICH);
+}
+
+#[test]
+fn the_tempo_of_a_removed_top_part_passes_to_the_next() {
+    let mut editor = Editor::open(RICH.into()).unwrap();
+    editor.remove_part(0).unwrap();
+    let text = saved(&editor);
+    assert!(text.contains("<per-minute>96</per-minute>") && text.contains(r#"tempo="96""#), "{text}");
+    assert!(!text.contains("dolce"), "what the part itself said goes with it: {text}");
+}

@@ -8,7 +8,7 @@ use crate::measures::measure_ranges;
 use crate::template::measure_rest;
 
 /// Where the children of the element `xml` sit, with their names.
-fn children(xml: &str) -> Option<Vec<(String, Range<usize>)>> {
+pub(crate) fn children(xml: &str) -> Option<Vec<(String, Range<usize>)>> {
     let mut events = Options::default().events(xml.as_bytes());
     let mut open = 0;
     let mut start = 0;
@@ -201,15 +201,53 @@ pub(crate) fn set_dynamic(text: &str, note: usize, staff: u8, mark: Option<&str>
         (found.contains("<dynamics") && !found.contains("</direction>")).then_some(start..before.len())
     });
     let mut out = text.to_string();
-    let same = |range: &Range<usize>, mark: &str| text.get(range.clone()).is_some_and(|d| d.contains(&format!("<{mark}/>")));
-    let written = mark.filter(|m| DYNAMICS.contains(m) && !standing.as_ref().is_some_and(|s| same(s, m))).map(|m| {
-        format!("<direction placement=\"below\"><direction-type><dynamics><{m}/></dynamics></direction-type><staff>{staff}</staff></direction>")
-    });
-    match (standing, written) {
-        (Some(range), Some(new)) => out.replace_range(range, &new),
-        (Some(range), None) => out.replace_range(range, ""),
-        (None, Some(new)) => out.insert_str(note, &format!("{new}\n      ")),
-        (None, None) => {}
+    let mark = mark.filter(|m| DYNAMICS.contains(m));
+    match standing {
+        Some(range) => {
+            let direction = text.get(range.clone())?;
+            let same = mark.is_some_and(|m| direction.contains(&format!("<{m}/>")));
+            out.replace_range(range, &remark(direction, mark.filter(|_| !same))?);
+        }
+        None => {
+            if let Some(m) = mark {
+                let new = format!(
+                    "<direction placement=\"below\"><direction-type><dynamics><{m}/></dynamics></direction-type><staff>{staff}</staff></direction>"
+                );
+                out.insert_str(note, &format!("{new}\n      "));
+            }
+        }
     }
     Some(out)
+}
+
+/// The direction with its dynamic changed to `mark`, or without it: empty when it held
+/// nothing else.
+fn remark(direction: &str, mark: Option<&str>) -> Option<String> {
+    let mut new = without_loudness(direction);
+    let at = new.find("<dynamics")?;
+    let open = new.get(at..)?.find('>')? + at + 1;
+    let end = new.get(at..)?.find("</dynamics>").map_or(open, |i| at + i + "</dynamics>".len());
+    if let Some(mark) = mark {
+        let tag = new.get(at..open)?.trim_end_matches('>').trim_end_matches('/').to_string();
+        new.replace_range(at..end, &format!("{tag}><{mark}/></dynamics>"));
+        return Some(new);
+    }
+    new.replace_range(at..end, "");
+    // A `direction-type` left empty goes, and a direction with none left goes whole.
+    let new = new.replace("<direction-type></direction-type>", "");
+    Some(if new.contains("<direction-type") { new } else { String::new() })
+}
+
+/// The direction without the playing loudness of the mark it had.
+fn without_loudness(direction: &str) -> String {
+    let mut out = direction.to_string();
+    if let Some(sound) = out.find("<sound")
+        && let Some(end) = out.get(sound..).and_then(|s| s.find('>')).map(|i| sound + i + 1)
+        && let Some(at) = out.get(sound..end).and_then(|s| s.find(" dynamics=\"")).map(|i| sound + i)
+        && let Some(close) = out.get(at + 11..end).and_then(|s| s.find('"')).map(|i| at + 11 + i + 1)
+    {
+        out.replace_range(at..close, "");
+        out = out.replace("<sound/>", "");
+    }
+    out
 }

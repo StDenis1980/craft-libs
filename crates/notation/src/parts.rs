@@ -145,6 +145,92 @@ pub(crate) fn add(text: &str, score: &Score, instrument: &Instrument, name: &str
     Some(out)
 }
 
+/// Whether a direction speaks for the whole score, though it is written in one part only.
+fn for_all(xml: &str) -> bool {
+    ["<metronome", "<rehearsal", "<segno", "<coda", " tempo=", " dacapo=", " dalsegno=", " tocoda=", " fine="].iter().any(|t| xml.contains(t))
+}
+
+/// The score-wide directions of each measure of a part, with where each stands, in quarter
+/// notes from the start of the measure.
+fn system_directions(text: &str, measures: &[Range<usize>]) -> Option<Vec<Vec<(f64, String)>>> {
+    let mut divisions = 1.0;
+    let mut all = Vec::new();
+    for range in measures {
+        let measure = text.get(range.clone())?;
+        let (mut at, mut found) = (0.0f64, Vec::new());
+        let children = crate::signs::children(measure)?;
+        for (name, place) in children {
+            let xml = measure.get(place)?;
+            let length = || number_f64(xml, "duration").unwrap_or(0.0) / divisions;
+            match name.as_str() {
+                "attributes" => divisions = number_f64(xml, "divisions").filter(|d| *d > 0.0).unwrap_or(divisions),
+                "note" if !xml.contains("<chord") => at += length(),
+                "forward" => at += length(),
+                "backup" => at -= length(),
+                "direction" | "sound" if for_all(xml) => {
+                    let offset = number_f64(xml, "offset").unwrap_or(0.0) / divisions;
+                    found.push(((at + offset).max(0.0), xml.to_string()));
+                }
+                _ => {}
+            }
+        }
+        all.push(found);
+    }
+    Some(all)
+}
+
+fn number_f64(xml: &str, tag: &str) -> Option<f64> {
+    let whole = element(xml, tag)?;
+    let from = whole.find('>')? + 1;
+    whole.get(from..whole.rfind('<')?)?.trim().parse().ok().filter(|n: &f64| n.is_finite())
+}
+
+/// `xml` without its first element `tag`.
+fn without(xml: &str, tag: &str) -> String {
+    element(xml, tag).map_or_else(|| xml.to_string(), |e| xml.replacen(e, "", 1))
+}
+
+/// Writes the directions of a removed part into the measures of `measures`, from the last so
+/// that the earlier places still hold.
+fn carry(text: &str, measures: &[Range<usize>], directions: &[Vec<(f64, String)>]) -> Option<String> {
+    let mut divisions = 1.0;
+    let mut inserts = Vec::new();
+    for (range, found) in measures.iter().zip(directions) {
+        let measure = text.get(range.clone())?;
+        divisions = number_f64(measure, "divisions").filter(|d| *d > 0.0).unwrap_or(divisions);
+        if found.is_empty() {
+            continue;
+        }
+        let first = crate::signs::children(measure)?.into_iter().find(|c| !matches!(c.0.as_str(), "print" | "attributes" | "barline"));
+        let place = range.start + first.map(|c| c.1.start).or_else(|| measure.rfind("</measure>"))?;
+        let mut new = String::new();
+        for (at, xml) in found {
+            // What the measure says itself already is not said twice.
+            let said = |t: &str| xml.contains(t) && measure.contains(t);
+            if ["<metronome", "<rehearsal", "<segno", "<coda"].iter().any(|t| said(t)) {
+                continue;
+            }
+            // Which staff and voice it sat on meant the part that is gone.
+            let mut xml = without(&without(&without(xml, "offset"), "staff"), "voice");
+            let offset = (at * divisions).round();
+            if offset > 0.0 {
+                let after = xml.rfind("</direction-type>").map(|i| i + "</direction-type>".len()).or_else(|| xml.rfind("</sound>"));
+                if let Some(after) = after.filter(|_| xml.starts_with("<direction")) {
+                    xml.insert_str(after, &format!("<offset>{offset}</offset>"));
+                }
+            }
+            new.push_str(&xml);
+            new.push_str("\n      ");
+        }
+        inserts.push((place, new));
+    }
+    let mut out = text.to_string();
+    for (place, new) in inserts.into_iter().rev() {
+        out.insert_str(place, &new);
+    }
+    Some(out)
+}
+
 /// The text without the part at `index`, or `None` for the only part.
 pub(crate) fn remove(text: &str, index: usize) -> Option<String> {
     let parts = elements(text, 1, "part")?;
@@ -155,8 +241,13 @@ pub(crate) fn remove(text: &str, index: usize) -> Option<String> {
     let listed = elements(text, 2, "score-part")?;
     let (_, entry) = listed.iter().find(|p| &p.0 == id)?;
     let mut out = text.to_string();
+    // Tempo and rehearsal marks stand in the top part only: the next one takes them over.
+    let directions = if index == 0 { Some(system_directions(text, measure_ranges(text)?.first()?)?) } else { None };
     // The later one first, so the earlier range still holds.
     out.replace_range(part.clone(), "");
     out.replace_range(entry.clone(), "");
-    Some(out)
+    match directions {
+        Some(directions) => carry(&out, measure_ranges(&out)?.first()?, &directions),
+        None => Some(out),
+    }
 }
