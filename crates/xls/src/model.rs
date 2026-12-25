@@ -55,6 +55,14 @@ pub struct Row {
     pub format: Option<u16>,
 }
 
+/// Rows and columns frozen at the top and left of a sheet (Window2's fFrozen flag with its Pane
+/// record, [MS-XLS] 2.4.346, 2.4.169).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Freeze {
+    pub rows: u32,
+    pub columns: u32,
+}
+
 /// The display flags of a sheet's Window2 record ([MS-XLS] 2.4.346).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
@@ -137,6 +145,9 @@ pub struct Sheet {
     pub default_row_height: Option<u16>,
     /// `None` when the sheet has no usable Window2 record.
     pub view: Option<View>,
+    /// The rows and columns frozen in place; `None` when the sheet has no frozen panes (a split that
+    /// is not frozen is not read).
+    pub freeze: Option<Freeze>,
     pub calc: Calc,
     /// Page setup: paper, orientation, scale, margins, header and footer, centring, breaks.
     pub page: PageSetup,

@@ -57,8 +57,8 @@ pub use craft_sheet::{DEFAULT_PALETTE, quote_sheet, sheet_needs_quotes};
 pub use model::{
     Alignment, BorderLine, BorderStyle, Borders, Calc, CalcMode, Cell, CellError, CellFormat, CellRef, Chart, ChartKind, ChartSeries, ClientAnchor,
     Color, Column, ConditionRule, ConditionalFormat, DataValidation, DefinedName, DifferentialFormat, DxfFill, ErrorStyle, Fill, Font, Formula,
-    HAlign, Hyperlink, Note, Operator, PageSetup, Pattern, Picture, Range, Row, Script, Shape, ShapeKind, Sheet, Underline, VAlign, ValidationType,
-    Value, View, Visibility, Workbook,
+    Freeze, HAlign, Hyperlink, Note, Operator, PageSetup, Pattern, Picture, Range, Row, Script, Shape, ShapeKind, Sheet, Underline, VAlign,
+    ValidationType, Value, View, Visibility, Workbook,
 };
 pub use read::{is_encrypted, is_xls, read, read_with, read_with_password};
 

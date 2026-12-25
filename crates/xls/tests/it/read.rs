@@ -543,6 +543,23 @@ fn xls_window2_right_to_left_sheet_opens_right_to_left() {
 }
 
 #[test]
+fn xls_frozen_panes_are_the_pane_counts_only_when_frozen() {
+    let window2 = |flags: u16| rec(0x023E, &u16s(&[flags, 0, 0, 64, 0, 0, 0, 0, 0]));
+    let pane = |x: u16, y: u16| rec(0x0041, &u16s(&[x, y, y, x, 0]));
+    let freeze = |records: &[u8]| read_xls(&one_sheet_with(records)).unwrap().0.sheets[0].freeze;
+    // Frozen: x columns and y rows; Pane may come before or after Window2 (it follows it in files).
+    assert_eq!(freeze(&cat(&[&window2(0x0008 | 0x0002), &pane(2, 3)])), Some(craft_xls::Freeze { rows: 3, columns: 2 }));
+    assert_eq!(freeze(&cat(&[&pane(0, 1), &window2(0x0008)])), Some(craft_xls::Freeze { rows: 1, columns: 0 }));
+    // A split that is not frozen has twips in its pane record: no freeze. Neither has a sheet
+    // without a pane, or a frozen one that freezes nothing.
+    assert_eq!(freeze(&cat(&[&window2(0x0002), &pane(2400, 3000)])), None);
+    assert_eq!(freeze(&window2(0x0008)), None);
+    assert_eq!(freeze(&cat(&[&window2(0x0008), &pane(0, 0)])), None);
+    // A damaged (short) Pane record is ignored.
+    assert_eq!(freeze(&cat(&[&window2(0x0008), &rec(0x0041, &[1])])), None);
+}
+
+#[test]
 fn xls_short_window2_is_ignored() {
     for payload in [&[][..], &[0x40][..], &[0x40, 0][..], &[0x40, 0, 0, 0, 0, 0, 0, 0, 0][..]] {
         let (wb, _) = read_xls(&one_sheet_with(&rec(0x023E, payload))).unwrap();
