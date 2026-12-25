@@ -22,6 +22,9 @@ pub struct Part {
     pub name: String,
     /// The short name for the lines after the first; empty if the file gives none.
     pub abbreviation: String,
+    /// The file asks for the name, or the short name, not to be printed.
+    pub name_hidden: bool,
+    pub abbreviation_hidden: bool,
     /// Number of staves, at least 1 (a piano has 2).
     pub staves: u8,
     pub measures: Vec<Measure>,

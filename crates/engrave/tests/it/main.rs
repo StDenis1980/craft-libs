@@ -375,3 +375,20 @@ fn a_long_legal_notice_is_printed_once_at_the_end() {
     let (long, on_last, _) = pages_with("One\nTwo\nThree");
     assert!(long == 1 && on_last);
 }
+
+#[test]
+fn a_part_name_the_file_hides_is_not_printed_and_takes_no_room() {
+    let engraved = |hide: &str| {
+        let names: String =
+            ["P1", "P2"].iter().map(|id| format!(r#"<score-part id="{id}"><part-name {hide}>Flute</part-name></score-part>"#)).collect();
+        let whole = note("", "C", 4, "whole");
+        let parts: String = ["P1", "P2"].iter().map(|id| format!(r#"<part id="{id}"><measure number="1">{whole}</measure></part>"#)).collect();
+        let xml = format!("<score-partwise><part-list>{names}</part-list>{parts}</score-partwise>");
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        let named = pages[0].items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "Flute"));
+        let left = pages[0].items.iter().filter_map(|i| if let Item::Line { x1, .. } = i { Some(*x1) } else { None }).fold(f32::MAX, f32::min);
+        (named, left)
+    };
+    let (shown, hidden) = (engraved(""), engraved(r#"print-object="no""#));
+    assert!(shown.0 && !hidden.0 && hidden.1 < shown.1, "{shown:?} {hidden:?}");
+}

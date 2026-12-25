@@ -130,12 +130,14 @@ impl NoteXml {
     pub fn sing(&mut self, lyric: Option<String>) {
         let first = |c: &Child| {
             let tag = c.xml.split('>').next().unwrap_or_default();
-            c.name == "lyric" && (!tag.contains("number=") || tag.contains("number=\"1\""))
+            let number = tag.split_once("number=").map(|n| n.1.trim_start_matches(['"', '\'']).split(['"', '\'']).next().unwrap_or_default());
+            c.name == "lyric" && number.is_none_or(first_verse)
         };
         let at = self.children.iter().position(first);
         match (at, lyric) {
             (Some(at), Some(xml)) => {
                 if let Some(child) = self.children.get_mut(at) {
+                    let xml = rewritten(&child.xml, &xml);
                     self.changed |= child.xml != xml;
                     child.xml = xml;
                 }
@@ -305,6 +307,27 @@ impl NoteXml {
             self.set(&name, xml);
         }
     }
+}
+
+/// Whether a `number` of a lyric names the first verse: "1", or as some programs write it,
+/// "part1verse1".
+pub(crate) fn first_verse(number: &str) -> bool {
+    number == "1" || number.ends_with("verse1")
+}
+
+/// The lyric `old` with the syllable of `new`: its number, place and extension line stay.
+fn rewritten(old: &str, new: &str) -> String {
+    let (Some(open), Some(parts), Some(inner)) =
+        (old.find('>').and_then(|i| old.get(..=i)), elements(old, 1), new.split_once('>').and_then(|n| n.1.strip_suffix("</lyric>")))
+    else {
+        return new.to_string();
+    };
+    if open.ends_with("/>") {
+        return new.to_string();
+    }
+    let kept: String =
+        parts.iter().filter(|p| !matches!(p.0.as_str(), "syllabic" | "text" | "elision")).filter_map(|p| old.get(p.1.clone())).collect();
+    format!("{open}{inner}{kept}</lyric>")
 }
 
 /// The elements at `depth` below the start of `xml`, with where each sits.

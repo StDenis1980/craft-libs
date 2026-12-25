@@ -944,8 +944,16 @@ fn name_width(name: &str) -> f32 {
     name.chars().count().min(24) as f32 * 0.85
 }
 
+/// What is printed before the first line of a part; nothing where the file hides it.
+fn long_name(part: &Part) -> &str {
+    if part.name_hidden { "" } else { &part.name }
+}
+
 /// What a part is called before the lines after the first.
 fn short_name(part: &Part) -> String {
+    if part.abbreviation_hidden || (part.abbreviation.is_empty() && long_name(part).is_empty()) {
+        return String::new();
+    }
     if part.abbreviation.is_empty() { part.name.chars().take(3).collect::<String>() + "." } else { part.abbreviation.chars().take(12).collect() }
 }
 
@@ -1041,7 +1049,7 @@ impl Layout<'_> {
                 let height = below - y;
                 out.push(Item::Glyph { x: left - 1.4, y: y + height, code: glyph::BRACE, scale: height / 4.0 });
             }
-            let name = if system == 0 { part.name.clone() } else { short_name(part) };
+            let name = if system == 0 { long_name(part).to_string() } else { short_name(part) };
             if self.score.parts.len() > 1 {
                 out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
             }
@@ -1256,9 +1264,10 @@ fn prepare<'a>(score: &'a Score, options: &'a Options) -> Result<(Layout<'a>, Ve
     }
     let (staves, height) = staff_offsets(score)?;
     // A score for one part needs no name before its lines.
-    let indent = if score.parts.len() > 1 { score.parts.iter().map(|p| name_width(&p.name)).fold(0.0, f32::max) + 3.0 } else { 0.0 };
-    let short = score.parts.iter().map(|p| name_width(&short_name(p))).fold(0.0, f32::max) + 3.0;
-    let later_indent = if score.parts.len() > 1 { short.min(indent) } else { 0.0 };
+    // Room for the names, and none where nothing is to be printed. A brace needs its own.
+    let room = |widest: f32| if score.parts.len() > 1 && (widest > 0.0 || score.parts.iter().any(|p| p.staves > 1)) { widest + 3.0 } else { 0.0 };
+    let indent = room(score.parts.iter().map(|p| name_width(long_name(p))).fold(0.0, f32::max));
+    let later_indent = room(score.parts.iter().map(|p| name_width(&short_name(p))).fold(0.0, f32::max)).min(indent);
     let layout = Layout { score, options, staves, height, indent, later_indent };
     let spacings: Vec<Spacing> = (0..measures).map(|i| space(score, i)).collect();
     Ok((layout, spacings))

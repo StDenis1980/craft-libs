@@ -756,7 +756,7 @@ impl Editor {
         let before = line.iter().take(here).rev().find(|n| !n.rest).and_then(|n| {
             let measure = edit.part.measures.get(n.measure)?;
             let slot = slots(measure).into_iter().find(|s| s.index == n.index)?;
-            measure.events.get(slot.event)?.lyrics.iter().find(|l| l.verse == "1").map(|l| l.syllabic.clone())
+            measure.events.get(slot.event)?.lyrics.iter().find(|l| xml::first_verse(&l.verse)).map(|l| l.syllabic.clone())
         });
         let inside = before.is_some_and(|s| s == "begin" || s == "middle");
         let syllabic = match (inside, text.ends_with('-')) {
