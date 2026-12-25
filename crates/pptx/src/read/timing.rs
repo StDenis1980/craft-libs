@@ -479,8 +479,9 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
         }
         if let Some(r) = c.find(Local("animRot")) {
             a.amount = r.attr_local("by").and_then(value::to_f64).map(|v| v / 60_000.0);
-            if a.effect == "spin" && a.amount.is_some_and(|v| v < 0.0) {
-                a.option = "counterClockwise".into();
+            if a.effect == "spin" {
+                // The direction is the sign of the turn; a clockwise spin carries no subtype to say so.
+                a.option = if a.amount.is_some_and(|v| v < 0.0) { "counterClockwise" } else { "clockwise" }.into();
             }
         } else if let Some(s) = c.find(Local("animScale")).and_then(|s| s.child(Local("by"))) {
             a.amount = s.attr_local("x").and_then(value::to_f64).map(|v| v / 100_000.0);

@@ -89,3 +89,26 @@ fn every_transition_and_animation_survives_writing_and_reading() {
         }
     }
 }
+
+/// A spin's direction is only in the sign of its turn, and both directions read back.
+#[test]
+fn a_spin_keeps_its_direction() {
+    use craft_pptx::anim::AnimClass;
+    let mut p = deck();
+    let spin = |option: &str, shape| Animation {
+        shape,
+        class: AnimClass::Emphasis,
+        effect: "spin".into(),
+        option: option.into(),
+        duration_ms: 1000,
+        ..Default::default()
+    };
+    let mut slide = (*p.slides[0]).clone();
+    let id = slide.shapes[0].id;
+    slide.transition = None;
+    slide.animations = vec![spin("clockwise", id), spin("counterClockwise", id)];
+    p.slides = vec![Arc::new(slide)];
+    let q = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+    let got: Vec<&str> = q.slides[0].animations.iter().map(|a| a.option.as_str()).collect();
+    assert_eq!(got, ["clockwise", "counterClockwise"]);
+}
