@@ -44,7 +44,7 @@ const OFFSET: &str = "a number";
 const KNOB: &str = "\"round\" or \"tab\"";
 /// What `shape.wells` takes.
 const WELLS: &str = "\"square\" or \"round\"";
-/// What `shape.fieldLine` takes.
+/// What `shape.field_line` takes.
 const FIELD_LINE: &str = "true or false";
 /// What `icon_pack` takes.
 const ICON_PACK: &str = "an icon pack id: 2 to 64 of a-z, 0-9, '.', '_' or '-', starting with a-z or 0-9";
