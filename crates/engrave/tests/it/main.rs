@@ -392,3 +392,58 @@ fn a_part_name_the_file_hides_is_not_printed_and_takes_no_room() {
     let (shown, hidden) = (engraved(""), engraved(r#"print-object="no""#));
     assert!(shown.0 && !hidden.0 && hidden.1 < shown.1, "{shown:?} {hidden:?}");
 }
+
+fn text_y(pages: &[Page], wanted: &str) -> f32 {
+    let found = pages[0].items.iter().find_map(|i| match i {
+        Item::Text { y, text, .. } if text.contains(wanted) => Some(*y),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no {wanted}"))
+}
+
+#[test]
+fn a_chord_name_stays_under_the_words_and_tempo_of_its_moment() {
+    let said = |x: &str| format!(r#"<direction placement="above"><direction-type>{x}</direction-type></direction>"#);
+    let measure = said("<rehearsal>Bridge</rehearsal>")
+        + &said("<metronome><beat-unit>quarter</beat-unit><per-minute>132</per-minute></metronome>")
+        + &said("<words>Allegro</words>")
+        + "<harmony><root><root-step>F</root-step></root><kind>major</kind></harmony>"
+        + &note("", "C", 1024, "whole");
+    let pages = pages_of(&measure, 1);
+    let chord = text_y(&pages, "F");
+    let (words, tempo, mark) = (text_y(&pages, "Allegro"), text_y(&pages, "= 132"), text_y(&pages, "Bridge"));
+    assert!(chord - words > 1.0 && chord - tempo > 1.0, "{chord} {words} {tempo}");
+    assert!(mark < words.min(tempo) - 1.0, "the rehearsal mark is on top: {mark} {words} {tempo}");
+}
+
+#[test]
+fn a_dynamic_stays_under_the_head_of_a_low_note() {
+    let measure = r#"<direction placement="below"><direction-type><dynamics><f/></dynamics></direction-type></direction>"#.to_string()
+        + &note("", "C", 1024, "whole").replace("<octave>4", "<octave>3");
+    let pages = pages_of(&measure, 1);
+    let head = glyphs(&pages, '\u{E0A2}')[0].1;
+    let f = glyphs(&pages, '\u{E522}')[0].1;
+    // An f rises 1.8 spaces over its baseline, a head half a space under its middle.
+    assert!(f - 1.8 >= head + 0.5, "{head} {f}");
+}
+
+#[test]
+fn a_breath_mark_goes_over_the_bracket_of_a_triplet() {
+    let three = |extra: &str| {
+        note("", "G", 85, "eighth").replace(
+            "</type>",
+            &format!("</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>{extra}"),
+        )
+    };
+    let breath = "<notations><articulations><breath-mark/></articulations></notations>";
+    let pages = pages_of(&(three("") + &three(breath) + &three("")), 1);
+    let (number, mark) = (glyphs(&pages, THREE)[0].1, glyphs(&pages, '\u{E4CE}')[0].1);
+    assert!(number - mark > 1.0, "{number} {mark}");
+}
+
+#[test]
+fn a_pedal_said_twice_at_one_moment_gets_one_sign() {
+    let pedal = |line: &str| format!(r#"<direction><direction-type><pedal type="start" line="{line}"/></direction-type></direction>"#);
+    let pages = pages_of(&(pedal("no") + &pedal("yes") + &note("", "C", 1024, "whole")), 1);
+    assert_eq!(glyphs(&pages, '\u{E650}').len(), 1);
+}
