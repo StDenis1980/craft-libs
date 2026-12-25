@@ -238,6 +238,8 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// The border and the inner line run along the bottom edge only (a field with a line below it).
+    pub border_bottom_only: bool,
 }
 
 impl SurfaceLook {
@@ -254,6 +256,7 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            border_bottom_only: false,
         }
     }
 
@@ -292,6 +295,12 @@ impl SurfaceLook {
     /// Sets which corners are rounded.
     pub fn corners(mut self, corners: Corners) -> Self {
         self.corners = corners;
+        self
+    }
+
+    /// The border and inner line run along the bottom edge only.
+    pub fn border_bottom_only(mut self) -> Self {
+        self.border_bottom_only = true;
         self
     }
 

@@ -145,6 +145,14 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             shape.insert("knob".to_owned(), Value::String(if k == KnobShape::Round { "round" } else { "tab" }.to_owned()));
         }
     }
+    match s.field_line {
+        None => {
+            shape.remove("fieldLine");
+        }
+        Some(b) => {
+            shape.insert("fieldLine".to_owned(), Value::Bool(b));
+        }
+    }
     match s.wells {
         None => {
             shape.remove("wells");
