@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{EDGE, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS};
+use super::{
+    EDGE, ErrorKind, FIELD_LINE, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile,
+    WELLS,
+};
 use crate::color::Rgba;
 use crate::scale::Radius;
 use crate::theme::{
@@ -283,6 +286,14 @@ impl Parser {
                     None
                 }
             });
+            let field_line = p.at("fieldLine", |p| match shape.get("fieldLine") {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::Bool(b)) => Some(Some(*b)),
+                Some(_) => {
+                    p.fail(ErrorKind::BadValue { expected: FIELD_LINE });
+                    None
+                }
+            });
             Some(Some(ShapeSeed {
                 radius: radius?,
                 radius_offset: radius_offset?,
@@ -290,6 +301,7 @@ impl Parser {
                 edge: edge?,
                 knob: knob?,
                 wells: wells?,
+                field_line: field_line?,
             }))
         })
     }
