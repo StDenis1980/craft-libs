@@ -147,10 +147,10 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
     }
     match s.field_line {
         None => {
-            shape.remove("fieldLine");
+            shape.remove("field_line");
         }
         Some(b) => {
-            shape.insert("fieldLine".to_owned(), Value::Bool(b));
+            shape.insert("field_line".to_owned(), Value::Bool(b));
         }
     }
     match s.wells {

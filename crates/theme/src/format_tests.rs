@@ -21,7 +21,7 @@ fn full() -> Value {
         },
         "shape": {
             "radius": { "control": 3, "surface": 4, "window": 6, "panel": 0, "button": "full", "x_radius": 1 },
-            "edge": { "bevel": { "width": 1 } }, "knob": "tab", "wells": "round", "fieldLine": true, "x_shape": true
+            "edge": { "bevel": { "width": 1 } }, "knob": "tab", "wells": "round", "field_line": true, "x_shape": true
         },
         "light": { "surface.panel": "#F0F0F0", "accent.solid": "#1062C4" },
         "dark": { "surface.panel": "#535353" },
@@ -209,12 +209,12 @@ fn old_shape_grip_and_locator_keys_load_and_are_kept() {
 fn field_line_reaches_the_tokens_only_when_the_theme_asks() {
     let appearance = super::semantic_tests::app(Mode::Light, Contrast::Standard);
     let mut v = full();
-    v["shape"]["fieldLine"] = json!(false);
+    v["shape"]["field_line"] = json!(false);
     let off = parse_value(&v).unwrap();
-    v["shape"]["fieldLine"] = json!(true);
+    v["shape"]["field_line"] = json!(true);
     let on = parse_value(&v).unwrap();
     assert!(!crate::resolve(&off.theme, appearance, None).tokens.shape.field_line);
     assert!(crate::resolve(&on.theme, appearance, None).tokens.shape.field_line);
     let written: Value = serde_json::from_str(&format::write(&on).unwrap()).unwrap();
-    assert_eq!(written.pointer("/shape/fieldLine"), Some(&json!(true)), "the flag survives a write");
+    assert_eq!(written.pointer("/shape/field_line"), Some(&json!(true)), "the flag survives a write");
 }

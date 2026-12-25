@@ -286,7 +286,7 @@ impl Parser {
                     None
                 }
             });
-            let field_line = p.at("fieldLine", |p| match shape.get("fieldLine") {
+            let field_line = p.at("field_line", |p| match shape.get("field_line") {
                 None | Some(Value::Null) => Some(None),
                 Some(Value::Bool(b)) => Some(Some(*b)),
                 Some(_) => {
