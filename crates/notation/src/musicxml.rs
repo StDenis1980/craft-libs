@@ -509,7 +509,7 @@ fn read_measure(el: &El, cursor: &mut Cursor, part: &mut Part, measure: &mut Mea
 
 fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
     let id = el.attr("id").unwrap_or_default().to_string();
-    let mut part = Part { id, name, abbreviation: String::new(), staves: 1, measures: Vec::new() };
+    let mut part = Part { id, name, abbreviation: String::new(), name_hidden: false, abbreviation_hidden: false, staves: 1, measures: Vec::new() };
     let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
     for child in el.children("measure") {
         let mut measure = Measure {
@@ -640,19 +640,26 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     if root.name != "score-partwise" {
         return Err(Error::NotPartwise(root.name.clone()));
     }
-    let names: HashMap<&str, (String, String)> = root
+    let names: HashMap<_, _> = root
         .child("part-list")
         .into_iter()
         .flat_map(|l| l.children("score-part"))
-        .filter_map(|p| Some((p.attr("id")?, (text(p, "part-name").unwrap_or_default(), text(p, "part-abbreviation").unwrap_or_default()))))
+        .filter_map(|p| {
+            let hidden = |names: [&str; 2]| names.iter().any(|n| p.child(*n).is_some_and(|el| el.attr("print-object") == Some("no")));
+            let named = (text(p, "part-name").unwrap_or_default(), hidden(["part-name", "part-name-display"]));
+            let short = (text(p, "part-abbreviation").unwrap_or_default(), hidden(["part-abbreviation", "part-abbreviation-display"]));
+            Some((p.attr("id")?, (named, short)))
+        })
         .collect();
     let title = root.child("work").and_then(|w| text(w, "work-title")).or_else(|| text(&root, "movement-title")).unwrap_or_default();
     let mut log = Log::default();
     let mut parts = Vec::new();
     for el in root.children("part") {
-        let (name, abbreviation) = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
+        let ((name, name_hidden), (abbreviation, abbreviation_hidden)) = el.attr("id").and_then(|id| names.get(id)).cloned().unwrap_or_default();
         let mut part = read_part(el, name, &mut log)?;
         part.abbreviation = abbreviation;
+        part.name_hidden = name_hidden;
+        part.abbreviation_hidden = abbreviation_hidden;
         parts.push(part);
     }
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
