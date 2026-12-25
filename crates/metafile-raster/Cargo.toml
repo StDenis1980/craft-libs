@@ -1,0 +1,21 @@
+[package]
+name = "craft-metafile-raster"
+description = "Draw a parsed Windows metafile (WMF, EMF, EMF+) to a bitmap: paths, bitmaps, pattern fills, clips and text as glyph outlines of a font the caller supplies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-metafile = { workspace = true }
+kurbo = { workspace = true }
+skrifa = { workspace = true }
+vello_cpu = "0.2"
+image = { version = "0.25", default-features = false }
+
+[dev-dependencies]
+craft-metafile = { workspace = true, features = ["write"] }

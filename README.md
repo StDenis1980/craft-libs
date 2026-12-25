@@ -296,6 +296,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   VectorCraft: a WMF, EMF and EMF+ reader into a neutral picture (paths with line styles, pattern
   fills, bitmaps, text, clip regions and clip paths) and, behind `write`, EMF and WMF writers.
   Bounded and panic-free on hostile input. Mapping the picture onto a document stays in each app.
+- [`craft-metafile-raster`](crates/metafile-raster/README.md): draws a parsed metafile to an RGBA bitmap
+  (paths, bitmaps, clips, text as glyph outlines of a font the app supplies). From GridCraft.
 - [`craft-psd`](crates/psd/README.md): Adobe Photoshop PSD and PSB reader and writer, from
   PhotoCraft: a lossless format-level model (layers, masks, tagged blocks, image resources,
   descriptors, all four compressions, lazy reading from a file) that writes an unmodified file
