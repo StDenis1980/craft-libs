@@ -582,22 +582,32 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     let rel_ids = gd.child(Local("relIds"))?;
     let dm = part.rels.by_id(rel_ids.attr_local("r:dm").unwrap_or(""))?;
     let data = imp.pkg.xml(&dm.target)?;
+    // The cached drawing is optional: a diagram PowerPoint never laid out (an empty placeholder) has
+    // none, or an empty one. It then comes in with no shapes, and the app draws it from its data.
     let drawing_rel =
-        data.root.find(Local("dataModelExt")).and_then(|x| x.attr_local("relId")).and_then(|id| part.rels.by_id(id)).map(|r| r.target.clone())?;
-    let mut d = imp.pkg.xml(&drawing_rel)?;
-    xmlx::resolve_mc(&mut d.root);
-    let dpart = Part::new(imp.pkg, &drawing_rel, &d);
-    let tree = d.root.child(Local("spTree"))?;
+        data.root.find(Local("dataModelExt")).and_then(|x| x.attr_local("relId")).and_then(|id| part.rels.by_id(id)).map(|r| r.target.clone());
     let mut sub = IdCtx { fresh: true, ..Default::default() };
-    let children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
-    if children.is_empty() {
+    let mut children = vec![];
+    if let Some(drawing_rel) = drawing_rel
+        && let Some(mut d) = imp.pkg.xml(&drawing_rel)
+    {
+        xmlx::resolve_mc(&mut d.root);
+        let dpart = Part::new(imp.pkg, &drawing_rel, &d);
+        if let Some(tree) = d.root.child(Local("spTree")) {
+            children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
+            if !children.is_empty() {
+                children = smartart_text_rects(imp, &mut sub, tree, children, depth + 1);
+            }
+        }
+    }
+    let outline = diagram_outline(imp, part, rel_ids, &data.root);
+    if children.is_empty() && outline.is_none() {
         return None;
     }
-    let children = smartart_text_rects(imp, &mut sub, tree, children, depth + 1);
     let mut g = frame.clone();
     let x = frame.xfrm.unwrap_or_default();
     g.kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
-    g.diagram = diagram_outline(imp, part, rel_ids, &data.root);
+    g.diagram = outline;
     // Node pictures, from the blips of the data model's presentation points.
     if let Some(d) = &mut g.diagram {
         let rels = imp.pkg.rels(&dm.target);
