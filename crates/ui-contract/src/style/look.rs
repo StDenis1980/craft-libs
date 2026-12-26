@@ -139,13 +139,15 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
+    /// A group of related controls: an outlined box without fill, or no outline at all in a theme that sets `shape.field_line`.
+    Group,
     /// The app's colour as a surface: the strong accent, square corners, no edge.
     Brand,
 }
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 16] = [
+    pub const ALL: [SurfaceKind; 17] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -161,6 +163,7 @@ impl SurfaceKind {
         SurfaceKind::ToolPalette,
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
+        SurfaceKind::Group,
         SurfaceKind::Brand,
     ];
 
@@ -176,7 +179,7 @@ impl SurfaceKind {
     /// frame, a scrim), where the content sits on `outer`.
     pub(crate) const fn under(own: Option<SurfaceKind>, outer: SurfaceKind) -> SurfaceKind {
         match own {
-            None | Some(SurfaceKind::Frame | SurfaceKind::Scrim) => outer,
+            None | Some(SurfaceKind::Frame | SurfaceKind::Group | SurfaceKind::Scrim) => outer,
             Some(kind) => kind,
         }
     }

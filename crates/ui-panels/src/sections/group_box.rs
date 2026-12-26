@@ -43,7 +43,7 @@ pub struct GroupBox<'a> {
 impl<'a> GroupBox<'a> {
     /// A group box titled `title`, gated by `gate` when it has one.
     pub fn new(title: impl Into<crate::runtime::env::Label>, gate: Option<Bind<'a, bool>>) -> Self {
-        let props = ContainerProps::new().surface(SurfaceKind::Frame).pad(Pad::Regular).sizing(Sizing::FillWidth).header(HeaderRegion::new()).gates();
+        let props = ContainerProps::new().surface(SurfaceKind::Group).pad(Pad::Regular).sizing(Sizing::FillWidth).header(HeaderRegion::new()).gates();
         GroupBox { common: Common::new(), props, gate, strength: HeaderStrength::Section, header_fill: true }.label(title)
     }
 

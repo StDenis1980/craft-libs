@@ -78,7 +78,7 @@ impl BodyHooks<'_> {
         // no colour of its own) does too: OnDark on a brand rail or scrim, OnPanel on a panel nested inside one. A frame
         // paints no fill, and a container with no surface paints none either: both keep the ink they sit in.
         scoped.ink = match props.surface {
-            None | Some(SurfaceKind::Frame) => core.ink,
+            None | Some(SurfaceKind::Frame | SurfaceKind::Group) => core.ink,
             Some(kind) => kind.ink(),
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
