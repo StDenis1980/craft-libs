@@ -141,13 +141,15 @@ pub enum SurfaceKind {
     Frame,
     /// A group of related controls: an outlined box without fill, or no outline at all in a theme that sets `shape.field_line`.
     Group,
+    /// A card holding a page of settings: the raised fill, outlined, or without an outline in a theme that sets `shape.field_line`.
+    Card,
     /// The app's colour as a surface: the strong accent, square corners, no edge.
     Brand,
 }
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 17] = [
+    pub const ALL: [SurfaceKind; 18] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -164,6 +166,7 @@ impl SurfaceKind {
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
         SurfaceKind::Group,
+        SurfaceKind::Card,
         SurfaceKind::Brand,
     ];
 
