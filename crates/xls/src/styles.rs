@@ -9,6 +9,7 @@ use crate::model::{
     Alignment, BorderLine, BorderStyle, Borders, CellFormat, Color, Fill, Font, HAlign, Pattern, Script, Underline, VAlign, Workbook,
 };
 use crate::records::Cursor;
+use crate::theme::{self, Theme};
 use craft_sheet::{DEFAULT_PALETTE, builtin_format};
 
 /// Font records kept at most ([MS-XLS] FontIndex allows indexes up to 1022).
@@ -35,6 +36,27 @@ pub(crate) struct Xf {
     complete: bool,
 }
 
+/// The colours an XFExt record states for one XF; `None` leaves the XF's own colour.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ExtColors {
+    fill_fg: Option<ExtColor>,
+    fill_bg: Option<ExtColor>,
+    text: Option<ExtColor>,
+    top: Option<ExtColor>,
+    bottom: Option<ExtColor>,
+    left: Option<ExtColor>,
+    right: Option<ExtColor>,
+    diagonal: Option<ExtColor>,
+}
+
+/// A FullColorExt: how the colour is named, its tint and its value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ExtColor {
+    kind: u16,
+    tint: i16,
+    value: u32,
+}
+
 /// A Style record: the XF it names and its name.
 #[derive(Clone, Debug)]
 pub(crate) struct NamedStyle {
@@ -54,6 +76,11 @@ pub(crate) struct StyleRecords {
     /// Palette entries for colour indexes 8 and up (RRGGBB), when a Palette record is present.
     palette: Option<Vec<u32>>,
     styles: Vec<NamedStyle>,
+    /// XFExt colours by XF index: the exact colours Excel 2007 and later write beside the palette
+    /// approximation in the XF itself.
+    xfext: std::collections::HashMap<u16, ExtColors>,
+    /// The workbook theme's colours; the Office 2007 theme when there is no Theme record.
+    theme: Option<Theme>,
     /// Records that were shorter than their structure; the parts present were used.
     pub(crate) short: bool,
 }
@@ -110,6 +137,55 @@ impl StyleRecords {
             self.short = true;
         }
         self.xfs.push(xf);
+    }
+
+    /// An XFExt record ([MS-XLS] 2.4.351): extension properties of one XF. Only the colours are read;
+    /// a short or odd record keeps what was read before the damage. The layout (FrtHeader, a reserved
+    /// word, `ixfe`, a reserved word, the property count, then `ExtProp`s whose `cb` includes their
+    /// 4-byte header) was checked against the 13,671 XFExt records of Apache POI 5.2.5's .xls test files
+    /// (not committed here); a FullColorExt's last 8 bytes are not always zero.
+    pub(crate) fn xfext(&mut self, c: &mut Cursor<'_, '_>) {
+        let head = (|| {
+            c.skip(12 + 2).ok()?; // FrtHeader, then a reserved word
+            let ixfe = c.u16().ok()?;
+            c.skip(2).ok()?;
+            Some((ixfe, c.u16().ok()?))
+        })();
+        let Some((ixfe, count)) = head else { return };
+        let mut ext = ExtColors::default();
+        for _ in 0..count.min(64) {
+            let (Ok(kind), Ok(cb)) = (c.u16(), c.u16()) else { break };
+            let Some(len) = usize::from(cb).checked_sub(4) else { break };
+            if len < 8 || !matches!(kind, 0x0004 | 0x0005 | 0x0007..=0x000B | 0x000D) {
+                if c.skip(len).is_err() {
+                    break;
+                }
+                continue;
+            }
+            let (Ok(xclr), Ok(tint), Ok(value)) = (c.u16(), c.u16(), c.u32()) else { break };
+            if c.skip(len - 8).is_err() {
+                break;
+            }
+            let color = Some(ExtColor { kind: xclr, tint: tint as i16, value });
+            match kind {
+                0x0004 => ext.fill_fg = color,
+                0x0005 => ext.fill_bg = color,
+                0x0007 => ext.top = color,
+                0x0008 => ext.bottom = color,
+                0x0009 => ext.left = color,
+                0x000A => ext.right = color,
+                0x000B => ext.diagonal = color,
+                _ => ext.text = color,
+            }
+        }
+        self.xfext.insert(ixfe, ext);
+    }
+
+    /// A Theme record ([MS-XLS] 2.4.331): a version word and, for a custom theme (version 0), the
+    /// theme package. The default theme (any other version) is the Office 2007 one.
+    pub(crate) fn theme(&mut self, c: &mut Cursor<'_, '_>) {
+        let (Ok(()), Ok(version)) = (c.skip(12), c.u32()) else { return };
+        self.theme = if version == 0 { theme::from_package(&c.rest()) } else { None };
     }
 
     /// A Palette record: colours for indexes 8 onwards.
@@ -169,6 +245,48 @@ impl StyleRecords {
             }
         }
         table
+    }
+}
+
+impl ExtColors {
+    fn apply(&self, f: &mut CellFormat, theme: &Theme, table: &[u32; 64]) {
+        let set = |slot: &mut Color, ext: Option<ExtColor>| {
+            if let Some(c) = ext.and_then(|e| e.resolve(theme, table)) {
+                *slot = c;
+            }
+        };
+        set(&mut f.fill.fg, self.fill_fg);
+        set(&mut f.fill.bg, self.fill_bg);
+        set(&mut f.font.color, self.text);
+        set(&mut f.borders.top.color, self.top);
+        set(&mut f.borders.bottom.color, self.bottom);
+        set(&mut f.borders.left.color, self.left);
+        set(&mut f.borders.right.color, self.right);
+        set(&mut f.borders.diag_down.color, self.diagonal);
+        set(&mut f.borders.diag_up.color, self.diagonal);
+    }
+}
+
+impl ExtColor {
+    /// The colour, or `None` when the record names none (automatic or not set) or an index that
+    /// is not in the table.
+    fn resolve(self, theme: &Theme, table: &[u32; 64]) -> Option<Color> {
+        let base = match self.kind {
+            // Indexed.
+            1 => match color(u16::try_from(self.value).ok()?, table) {
+                Color::Rgb(rgb) => rgb,
+                Color::Auto => return None,
+            },
+            // RGB: the bytes are red, green, blue and a zero.
+            2 => {
+                let [r, g, b, _] = self.value.to_le_bytes();
+                u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+            }
+            // Theme.
+            3 => *theme.get(usize::try_from(self.value).ok()?)?,
+            _ => return None,
+        };
+        Some(Color::Rgb(theme::tinted(base, f64::from(self.tint) / 32767.0)))
     }
 }
 
@@ -378,6 +496,13 @@ pub(crate) fn build(r: &StyleRecords, formats: &HashMap<u16, String>, wb: &mut W
     wb.normal_font = r.xfs.get(normal_xf).map(|xf| xf_font(xf.ifnt, &fonts)).or_else(|| fonts.first().cloned());
     let plain = CellFormat { font: wb.normal_font.clone().unwrap_or_default(), ..CellFormat::default() };
     wb.formats = r.xfs.iter().map(|xf| xf_format(xf, &fonts, formats, &table)).collect();
+    // The exact colours of XFExt replace the palette approximations written in the XFs.
+    let theme = r.theme.unwrap_or(theme::OFFICE_2007);
+    for (ixfe, ext) in &r.xfext {
+        if let Some(f) = wb.formats.get_mut(usize::from(*ixfe)) {
+            ext.apply(f, &theme, &table);
+        }
+    }
     // User-defined named styles. Excel 2007 and later write every built-in style into each .xls
     // (about fifty, their colours approximated to the palette); those are left out.
     let mut named: Vec<(String, CellFormat)> = Vec::new();

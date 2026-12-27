@@ -345,6 +345,8 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut Report) -> Result<Gl
             0x0031 => g.styles.font(&mut c),
             0x0092 => g.styles.palette(&mut c),
             0x0293 => g.styles.style(&mut c),
+            0x087D => g.styles.xfext(&mut c),
+            0x0896 => g.styles.theme(&mut c),
             // MsoDrawingGroup: one buffer of drawing records, cut at MAX_DRAWING. A full buffer skips
             // the record without copying it.
             0x00EB if dgg.len() < MAX_DRAWING => keep_drawing(&mut dgg, &c.rest(), MAX_DRAWING),
