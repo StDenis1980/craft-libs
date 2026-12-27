@@ -206,6 +206,7 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
         edge,
         knob: seed.and_then(|s| s.knob).unwrap_or_default(),
         wells: seed.and_then(|s| s.wells).unwrap_or_default(),
+        field_line: seed.and_then(|s| s.field_line).unwrap_or(false),
         grip: seed.and_then(|s| s.grip).map_or(GripShape::DEFAULT, |g| g.shape()),
         locator: {
             let own = seed.and_then(|s| s.locator).unwrap_or_default();

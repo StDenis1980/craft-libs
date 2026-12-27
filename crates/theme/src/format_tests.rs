@@ -21,7 +21,7 @@ fn full() -> Value {
         },
         "shape": {
             "radius": { "control": 3, "surface": 4, "window": 6, "panel": 0, "button": "full", "x_radius": 1 },
-            "edge": { "bevel": { "width": 1 } }, "knob": "tab", "wells": "round", "x_shape": true
+            "edge": { "bevel": { "width": 1 } }, "knob": "tab", "wells": "round", "field_line": true, "x_shape": true
         },
         "light": { "surface.panel": "#F0F0F0", "accent.solid": "#1062C4" },
         "dark": { "surface.panel": "#535353" },
@@ -62,6 +62,7 @@ fn round_trip_keeps_values_and_unknown_keys() {
     assert_eq!(shape.edge, Some(EdgeSeed::Bevel { width: 1.0 }));
     assert_eq!(shape.knob, Some(KnobShape::Tab));
     assert_eq!(shape.wells, Some(WellShape::Round));
+    assert_eq!(shape.field_line, Some(true));
     assert_eq!(t.pins.light.get(T::SurfacePanel), Some(hex("#f0f0f0")));
     assert_eq!(t.high_contrast.light.get(T::TextNormal), Some(hex("#000000")));
     let photo = &t.apps[&AppId::parse("photocraft").unwrap()];
@@ -252,4 +253,19 @@ fn the_grip_shape_is_read_resolved_written_and_checked() {
         let found = errors(&v);
         assert!(found.iter().any(|e| e.contains(&format!("shape.grip.{key}")) || e.contains(key)), "{key} = {bad}: {found:?}");
     }
+}
+
+/// A theme that asks for fields with a line below resolves to tokens that say so; one that does not keeps framed fields.
+#[test]
+fn field_line_reaches_the_tokens_only_when_the_theme_asks() {
+    let appearance = super::semantic_tests::app(Mode::Light, Contrast::Standard);
+    let mut v = full();
+    v["shape"]["field_line"] = json!(false);
+    let off = parse_value(&v).unwrap();
+    v["shape"]["field_line"] = json!(true);
+    let on = parse_value(&v).unwrap();
+    assert!(!crate::resolve(&off.theme, appearance, None).tokens.shape.field_line);
+    assert!(crate::resolve(&on.theme, appearance, None).tokens.shape.field_line);
+    let written: Value = serde_json::from_str(&format::write(&on).unwrap()).unwrap();
+    assert_eq!(written.pointer("/shape/field_line"), Some(&json!(true)), "the flag survives a write");
 }

@@ -426,7 +426,7 @@ fn show_card<H: PreferencesModel + ?Sized>(
     units: &Units,
     out: &mut BodyOut,
 ) {
-    Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).label(page.title.clone()).id_salt(page.id.as_str()).show(ui, |ui, _| {
+    Stack::new().fill_width().surface(SurfaceKind::Card).pad(Pad::Regular).label(page.title.clone()).id_salt(page.id.as_str()).show(ui, |ui, _| {
         Text::new(page.title.clone()).role(TypeRole::Heading).show(ui);
         if page.custom {
             Stack::new().show(ui, |ui, _| out.custom_changed |= host.custom_page(ui, &page.id));

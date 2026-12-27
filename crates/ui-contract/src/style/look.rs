@@ -94,13 +94,17 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
+    /// A group of related controls: an outlined box without fill, or no outline at all in a theme that sets `shape.field_line`.
+    Group,
+    /// A card holding a page of settings: the raised fill, outlined, or without an outline in a theme that sets `shape.field_line`.
+    Card,
     /// The app's colour as a surface: the strong accent, square corners, no edge.
     Brand,
 }
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 15] = [
+    pub const ALL: [SurfaceKind; 17] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -115,6 +119,8 @@ impl SurfaceKind {
         SurfaceKind::Floating,
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
+        SurfaceKind::Group,
+        SurfaceKind::Card,
         SurfaceKind::Brand,
     ];
 
@@ -130,7 +136,7 @@ impl SurfaceKind {
     /// frame, a scrim), where the content sits on `outer`.
     pub(crate) const fn under(own: Option<SurfaceKind>, outer: SurfaceKind) -> SurfaceKind {
         match own {
-            None | Some(SurfaceKind::Frame | SurfaceKind::Scrim) => outer,
+            None | Some(SurfaceKind::Frame | SurfaceKind::Group | SurfaceKind::Scrim) => outer,
             Some(kind) => kind,
         }
     }
@@ -192,6 +198,8 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// The border and the inner line run along the bottom edge only (a field with a line below it).
+    pub border_bottom_only: bool,
 }
 
 impl SurfaceLook {
@@ -208,6 +216,7 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            border_bottom_only: false,
         }
     }
 
@@ -246,6 +255,12 @@ impl SurfaceLook {
     /// Sets which corners are rounded.
     pub fn corners(mut self, corners: Corners) -> Self {
         self.corners = corners;
+        self
+    }
+
+    /// The border and inner line run along the bottom edge only.
+    pub fn border_bottom_only(mut self) -> Self {
+        self.border_bottom_only = true;
         self
     }
 

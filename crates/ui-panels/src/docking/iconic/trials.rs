@@ -780,6 +780,7 @@ fn themed_grip(shape: craft_theme::GripShape) -> (Vec<egui::Shape>, Rect) {
         wells: None,
         grip: None,
         locator: None,
+        field_line: None,
     });
     seed.grip = Some(craft_theme::GripSeed {
         mark: Some(shape.mark),

@@ -144,6 +144,8 @@ pub struct ShapeTokens {
     pub knob: KnobShape,
     /// How colour wells that stand on their own are drawn.
     pub wells: WellShape,
+    /// Whether text and value fields show a line along the bottom edge instead of a frame, and group boxes and settings cards drop their outline.
+    pub field_line: bool,
     /// The marks of the dock grips.
     pub grip: GripShape,
     /// The squares of a reference point picker's square look.

@@ -245,6 +245,8 @@ pub struct ShapeSeed {
     pub knob: Option<KnobShape>,
     /// The shape of colour wells that stand on their own; square when unset.
     pub wells: Option<WellShape>,
+    /// Text and value fields show a line along their bottom edge instead of a frame, and group boxes and settings cards drop their outline; framed when unset.
+    pub field_line: Option<bool>,
     /// The dock grips' marks; each value left unset keeps [`GripShape::DEFAULT`]'s.
     pub grip: Option<GripSeed>,
     /// The reference point's squares; each value left unset is the Size preset's handle size.

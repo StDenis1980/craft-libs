@@ -42,6 +42,8 @@ const LENGTH: &str = "a length: a number of 0 or more, or \"full\"";
 /// The expected form of an edge, in [`ErrorKind::BadValue`].
 const OFFSET: &str = "a number";
 const KNOB: &str = "\"round\" or \"tab\"";
+/// What `shape.field_line` takes.
+const FIELD_LINE: &str = "true or false";
 /// What `shape.wells` takes.
 const WELLS: &str = "\"square\" or \"round\"";
 /// What `shape.grip.mark` takes.

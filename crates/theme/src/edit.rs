@@ -219,8 +219,17 @@ impl ShapeValue {
     }
 }
 
-const NO_SHAPE: ShapeSeed =
-    ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None, grip: None, locator: None };
+const NO_SHAPE: ShapeSeed = ShapeSeed {
+    radius: None,
+    radius_offset: None,
+    button_radius: None,
+    edge: None,
+    knob: None,
+    wells: None,
+    grip: None,
+    locator: None,
+    field_line: None,
+};
 
 /// A theme's name, variants, contrast intent or icon pack.
 #[derive(Clone, Debug, PartialEq)]
