@@ -371,3 +371,35 @@ fn smartart_drawing_text_keeps_its_middle_anchor() {
     assert_eq!(xml.matches("<dsp:txBody>").count(), 2, "{xml}");
     assert_eq!(xml.matches(r#"anchor="ctr""#).count(), 2, "{xml}");
 }
+
+/// A SmartArt graphic with no cached shapes (PowerPoint never laid it out, or the app has not drawn
+/// it yet) is written as a diagram with its own parts and read back as one, not turned into an
+/// opaque object whose parts end up under `ppt/media`.
+#[test]
+fn a_smartart_without_cached_shapes_stays_a_diagram() {
+    let mut p = deck();
+    let child = Xfrm::new(0.0, 0.0, 300.0, 120.0);
+    let nodes = vec![
+        craft_pptx::DiagramNode { text: String::new(), level: 0, picture: None, assistant: false, title: String::new() },
+        craft_pptx::DiagramNode { text: "Second".into(), level: 0, picture: None, assistant: false, title: String::new() },
+    ];
+    add(
+        &mut p,
+        Shape {
+            xfrm: Some(child),
+            kind: ShapeKind::Group { children: vec![], child },
+            diagram: Some(craft_pptx::Diagram { kind: "process".into(), nodes, imported: true, ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).unwrap();
+    let names: Vec<&str> = pkg.names().collect();
+    assert!(names.iter().any(|n| n.contains("diagrams/data")), "{names:?}");
+    assert!(!names.iter().any(|n| n.contains("media/") && n.ends_with(".xml")), "{names:?}");
+    let back = round_trip(&p);
+    let g = &back.slides[0].shapes[0];
+    assert!(matches!(&g.kind, ShapeKind::Group { children, .. } if children.is_empty()));
+    let d = g.diagram.as_ref().expect("still a diagram");
+    assert_eq!(d.nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["", "Second"]);
+}
