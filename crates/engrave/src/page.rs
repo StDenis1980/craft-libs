@@ -670,9 +670,23 @@ impl Layout<'_> {
             let at = self.staves.iter().position(|s| s.part == p && s.number == staff.unwrap_or(1));
             at.and_then(|at| tops.get(at + 1)).copied().unwrap_or(f32::MAX)
         };
+        // Chord names go nearest the staff: they are placed first, and words, tempo and
+        // rehearsal marks of the same moment stack over them.
+        for harmony in &measure.harmonies {
+            let Some((top, _, _, ceiling)) = row(harmony.staff) else { continue };
+            let x = slot.note_x(spacing, harmony.onset);
+            let text = chord_name(harmony);
+            let size = lettering(self.score, |t| t.words, 1.8);
+            let width = text.chars().count() as f32 * 0.55 * size;
+            // A name over a high note or a mark moves up, but stays out of the staff above.
+            let drawn = out.get(from..).unwrap_or_default();
+            let y = clear(drawn, x, top - 2.4, width, 0.75 * size, 0.2 * size, true).max(ceiling + 0.75 * size + 0.2);
+            out.push(Item::Text { x, y, size, anchor: Anchor::Start, bold: false, italic: false, text });
+        }
         // In time order: a file may write a later mark, such as a pedal release, first.
         let mut directions: Vec<_> = measure.directions.iter().collect();
-        directions.sort_by_key(|d| d.onset);
+        // At one moment a boxed rehearsal mark goes last, so that it ends on top.
+        directions.sort_by_key(|d| (d.onset, matches!(d.kind, DirectionKind::Text { boxed: true, .. })));
         for direction in directions {
             let Some((top, size, staff, ceiling)) = row(direction.staff) else { continue };
             // Marks of a small staff are small too, but stay readable.
@@ -683,7 +697,8 @@ impl Layout<'_> {
             match &direction.kind {
                 DirectionKind::Dynamic(name) => {
                     let width = name.chars().count() as f32 * 1.4 * scale;
-                    let y = clear(drawn, x, top + 4.0 * size + 2.8 * scale, width, scale, 0.5 * scale, false);
+                    // The letters of a dynamic rise well above their baseline: an f by 1.8 spaces.
+                    let y = clear(drawn, x, top + 4.0 * size + 2.8 * scale, width, 1.8 * scale, 0.6 * scale, false);
                     dynamic(name, x, y, scale, out);
                 }
                 DirectionKind::Text { text, bold, boxed, below } => {
@@ -704,7 +719,9 @@ impl Layout<'_> {
                     let size = scale * words * if *bold { 1.15 } else { 1.0 };
                     let width = text.chars().count() as f32 * 0.55 * size;
                     // Words moved off the notes stay out of the staff above.
-                    let y = clear(drawn, x, y, width, 0.75 * size, 0.2 * size, !*below).max(ceiling + 0.75 * size + 0.2);
+                    // A boxed mark needs room for its frame too.
+                    let (rise, drop) = if *boxed { (size + 0.1, 0.6) } else { (0.75 * size, 0.2 * size) };
+                    let y = clear(drawn, x, y, width, rise, drop, !*below).max(ceiling + rise + 0.2);
                     if *boxed {
                         let (left, right, up, down) = (x - 0.5, x + width + 0.5, y - size, y + 0.5);
                         for (x1, y1, x2, y2) in [(left, up, right, up), (right, up, right, down), (right, down, left, down), (left, down, left, up)] {
@@ -760,17 +777,6 @@ impl Layout<'_> {
                     }
                 }
             }
-        }
-        for harmony in &measure.harmonies {
-            let Some((top, _, _, ceiling)) = row(harmony.staff) else { continue };
-            let x = slot.note_x(spacing, harmony.onset);
-            let text = chord_name(harmony);
-            let size = lettering(self.score, |t| t.words, 1.8);
-            let width = text.chars().count() as f32 * 0.55 * size;
-            // A name over a high note or a mark moves up, but stays out of the staff above.
-            let drawn = out.get(from..).unwrap_or_default();
-            let y = clear(drawn, x, top - 2.4, width, 0.75 * size, 0.2 * size, true).max(ceiling + 0.75 * size + 0.2);
-            out.push(Item::Text { x, y, size, anchor: Anchor::Start, bold: false, italic: false, text });
         }
     }
 
@@ -850,7 +856,7 @@ fn pedal(mark: &str, lined: bool, at: Point, open: Entry<usize, PedalLine>, out:
             // A file may say the same start twice, once for a sign and once for a line.
             let drawn = out.iter().any(|i| {
                 matches!(i, Item::Glyph { x: at, y: line, code, .. }
-                    if *code == glyph::PEDAL_DOWN && (at - x).abs() < 1.0 && (line - y).abs() < 1.0)
+                    if *code == glyph::PEDAL_DOWN && (at - x).abs() < 1.0 && (line - y).abs() < 6.0)
             });
             if !drawn {
                 out.push(glyph(glyph::PEDAL_DOWN, x));

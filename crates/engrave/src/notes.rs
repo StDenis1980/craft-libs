@@ -378,6 +378,8 @@ fn over(p: &Placed, top: f32, beam_end: Option<f32>) -> f32 {
 fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item>) {
     let above = !p.up;
     let mut step = 0.0;
+    // The bracket and number of a tuplet run where the first mark over a note would go.
+    let tuplet = if p.event.tuplet.is_some() { 1.7 } else { 0.0 };
     for name in &p.event.articulations {
         // A tremolo crosses the stem, or stands over a note that has none.
         if name.starts_with("tremolo-") {
@@ -417,7 +419,7 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
             );
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
-            over(p, top, beam_end) - step
+            over(p, top, beam_end) - step - tuplet
         } else if above {
             y_of(top, p.high()) - 1.0 - step
         } else {
