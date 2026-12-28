@@ -210,7 +210,18 @@ fn covers(item: &Item) -> (f32, f32, f32, f32) {
         Item::Line { x1, y1, x2, y2, .. } => around(&[(*x1, *y1), (*x2, *y2)]),
         Item::Polygon(points) => around(points),
         Item::Curve { x1, y1, x2, y2, height } => around(&[(*x1, *y1), (*x2, *y2), ((x1 + x2) / 2.0, (y1 + y2) / 2.0 + height)]),
-        Item::Glyph { x, y, scale, .. } => (*x, y - 0.6 * scale, x + 1.2 * scale, y + 0.6 * scale),
+        Item::Glyph { x, y, code, scale } => {
+            // Most signs straddle their baseline; fermatas over a note, trills and bow
+            // strokes, segnos and codas stand on it.
+            let rise = match code {
+                '\u{E4C0}' | '\u{E4C2}' | '\u{E4C4}' | '\u{E4C6}' | '\u{E4C8}' => 1.5,
+                '\u{E566}' => 1.7,
+                '\u{E610}' | '\u{E612}' => 2.0,
+                '\u{E047}' | '\u{E048}' => 3.0,
+                _ => 0.6,
+            };
+            (*x, y - rise * scale, x + 1.2 * scale, y + 0.6 * scale)
+        }
         Item::Text { x, y, size, text, .. } => (*x, y - 0.75 * size, x + text.chars().count() as f32 * 0.5 * size, y + 0.2 * size),
     }
 }
@@ -219,7 +230,7 @@ fn covers(item: &Item) -> (f32, f32, f32, f32) {
 /// `rise` above and `drop` below the baseline lies on nothing already `drawn`.
 fn clear(drawn: &[Item], x: f32, mut y: f32, width: f32, rise: f32, drop: f32, up: bool) -> f32 {
     /// The furthest a mark is moved: beyond this it would read as another staff's.
-    const FAR: f32 = 6.0;
+    const FAR: f32 = 9.0;
     let asked = y;
     let boxes: Vec<_> = drawn.iter().map(covers).filter(|b| b.0 < x + width && b.2 > x).collect();
     // Every move passes one more box, so this ends.
@@ -832,6 +843,11 @@ impl Layout<'_> {
                     }
                     let size = lettering(self.score, |t| t.words, 1.7);
                     out.push(Item::Text { x: x + lead * scale, y, size: size * scale, anchor: Anchor::Start, bold: true, italic: false, text });
+                }
+                DirectionKind::Sign(name) => {
+                    let code = if name == "coda" { '\u{E048}' } else { '\u{E047}' };
+                    let y = clear(drawn, x, top - 1.4 * scale, 2.4 * scale, 3.0 * scale, 0.6 * scale, true).max(ceiling + 3.0 * scale);
+                    out.push(Item::Glyph { x, y, code, scale });
                 }
                 DirectionKind::OctaveShift(0) => {
                     if let Some(line) = carry.octaves.remove(&(p, staff)) {

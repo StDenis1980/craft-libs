@@ -273,6 +273,8 @@ pub enum DirectionKind {
     },
     /// A hairpin: "crescendo", "diminuendo" or "stop".
     Wedge(String),
+    /// A place to jump to: `segno` or `coda`.
+    Sign(String),
     /// Notes written away from where they sound: `1` is an octave lower on the page (8va),
     /// `-1` an octave higher (8vb), `2` and `-2` two octaves, `0` ends the line.
     OctaveShift(i8),

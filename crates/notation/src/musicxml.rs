@@ -166,6 +166,9 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
                 for sign in mark.elements() {
                     match sign.name.as_str() {
                         "up-bow" | "down-bow" | "harmonic" | "stopped" => event.articulations.push(sign.name.clone()),
+                        "fingering" if (1..=3).contains(&sign.text().trim().chars().count()) => {
+                            event.articulations.push(format!("fingering-{}", sign.text().trim()));
+                        }
                         other => log.skip(other),
                     }
                 }
@@ -383,6 +386,7 @@ fn direction_kinds(el: &El, log: &mut Log) -> Vec<DirectionKind> {
                     _ => log.skip("octave-shift"),
                 }
             }
+            "segno" | "coda" => kinds.push(DirectionKind::Sign(mark.name.clone())),
             "wedge" => kinds.push(DirectionKind::Wedge(mark.attr("type").unwrap_or_default().to_string())),
             "metronome" => match (text(mark, "beat-unit").as_deref().and_then(note_value), text(mark, "per-minute")) {
                 (Some(beat), Some(per_minute)) => {
