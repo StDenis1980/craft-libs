@@ -1103,6 +1103,68 @@ impl Editor {
         Ok(NoteRef { note: at.note + 1, ..at })
     }
 
+    /// Gives the staff of the note a second voice in this measure, as a rest to write over,
+    /// or, on a second voice that holds only rests, takes that voice away. Where the second
+    /// voice is there already, goes to it. Says which note is chosen afterwards.
+    pub fn toggle_voice(&mut self, at: NoteRef) -> Result<NoteRef, EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let measure = edit.measure(at.measure)?;
+        let all = slots(measure);
+        let voice_of = |s: &Slot| measure.events.get(s.event).map(|e| e.voice.clone()).unwrap_or_default();
+        let mut voices: Vec<String> = Vec::new();
+        for slot in all.iter().filter(|s| s.staff == chosen.staff) {
+            let voice = voice_of(slot);
+            if !voices.contains(&voice) {
+                voices.push(voice);
+            }
+        }
+        let current = voice_of(&chosen);
+        if voices.first() != Some(&current) {
+            let of_voice: Vec<usize> = all.iter().filter(|s| voice_of(s) == current && s.staff == chosen.staff).map(|s| s.index).collect();
+            if all.iter().any(|s| of_voice.contains(&s.index) && !s.rest) {
+                return Err(EditError::NoRoom);
+            }
+            // The step back that led to the voice goes with it.
+            let first = *of_voice.first().ok_or(EditError::NoNote)?;
+            let start = edit.note(at.measure, first)?.range.start;
+            let lead = edit.text.get(..start).map(str::trim_end).filter(|before| before.ends_with("</backup>"));
+            let backup = lead.and_then(|before| before.rfind("<backup").map(|from| from..before.len()));
+            for &index in &of_voice {
+                edit.note(at.measure, index)?.remove();
+            }
+            let mut patches = edit.finish();
+            patches.extend(backup.map(|range| (range, String::new())));
+            let back = all.iter().find(|s| s.staff == chosen.staff && Some(&voice_of(s)) == voices.first()).map(|s| s.index);
+            self.apply(patches)?;
+            return Ok(NoteRef { note: back.unwrap_or(0), ..at });
+        }
+        if let Some(second) = voices.get(1) {
+            let there = all.iter().find(|s| s.staff == chosen.staff && &voice_of(s) == second).map(|s| s.index);
+            return Ok(NoteRef { note: there.ok_or(EditError::NoNote)?, ..at });
+        }
+        let taken: Vec<&str> = measure.events.iter().map(|e| e.voice.as_str()).collect();
+        let new = (2..=16u8).map(|n| n.to_string()).find(|n| !taken.contains(&n.as_str())).ok_or(EditError::NoRoom)?;
+        let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
+        let ticks = |time: Time| (time.num() * divisions * 4).checked_div(time.den()).unwrap_or_default();
+        // The measure lasts as long as its latest voice; the file's cursor stands where the
+        // last thing written left it.
+        let length = measure.events.iter().filter(|e| !e.grace).map(|e| ticks(e.onset) + ticks(e.duration)).max().unwrap_or_default();
+        let (end, cursor) = signs::cursor(&self.text, at.part, at.measure).ok_or(EditError::NoNote)?;
+        if length == 0 {
+            return Err(EditError::NoRoom);
+        }
+        let staff = if edit.part.staves > 1 { format!("<staff>{}</staff>", chosen.staff) } else { String::new() };
+        let mut added = String::new();
+        if cursor > 0 {
+            added.push_str(&format!("  <backup><duration>{cursor}</duration></backup>\n      "));
+        }
+        added.push_str(&format!("<note><rest measure=\"yes\"/><duration>{length}</duration><voice>{new}</voice>{staff}</note>\n    "));
+        let count = all.len();
+        self.apply(vec![(end..end, added)])?;
+        Ok(NoteRef { note: count, ..at })
+    }
+
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
     /// a note where such a hairpin starts, takes it away.
     pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {

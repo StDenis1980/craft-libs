@@ -1,4 +1,4 @@
-use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Time, chord_text, import_musicxml};
+use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Step, Time, chord_text, import_musicxml};
 
 mod edit;
 
@@ -409,4 +409,22 @@ fn a_grace_note_and_a_quintuplet_are_put_and_taken_away() {
     editor.tuplet(start, 6).unwrap();
     editor.tuplet(start, 6).unwrap();
     assert_eq!(events(&editor).len(), 2);
+}
+
+#[test]
+fn a_second_voice_is_added_written_in_and_taken_away() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note><barline location="right"><bar-style>light-light</bar-style></barline></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    let events = |editor: &Editor| editor.import().score.parts[0].measures[0].events.clone();
+    let start = NoteRef { part: 0, measure: 0, note: 0 };
+    let second = editor.toggle_voice(start).unwrap();
+    assert_eq!(events(&editor).len(), 2);
+    assert_eq!(events(&editor)[1].onset, events(&editor)[0].onset);
+    assert_eq!(editor.toggle_voice(start).unwrap(), second);
+    assert_eq!(editor.toggle_voice(second).unwrap(), start);
+    assert_eq!(events(&editor).len(), 1);
+    let second = editor.toggle_voice(start).unwrap();
+    editor.write(second, Step::C, None).unwrap();
+    assert!(events(&editor).iter().all(|e| e.notes.len() == 1));
+    assert!(editor.toggle_voice(second).is_err());
 }

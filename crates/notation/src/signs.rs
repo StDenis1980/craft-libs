@@ -761,6 +761,27 @@ pub(crate) fn set_page(text: &str, width: f32, height: f32, margin: f32, staff: 
     Some(out)
 }
 
+/// Where music can be added at the end of a measure (before its closing bar line), and how
+/// far into the measure the file's cursor stands there, in the file's own count.
+pub(crate) fn cursor(text: &str, part: usize, index: usize) -> Option<(usize, u64)> {
+    let range = measure_ranges(text)?.into_iter().nth(part)?.into_iter().nth(index)?;
+    let measure = text.get(range.clone())?;
+    let mut at = 0u64;
+    let mut end = measure.rfind("</measure>")?;
+    for (name, child) in children(measure)? {
+        let inside = measure.get(child.clone())?;
+        let duration = || value(inside, "duration").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0);
+        match name.as_str() {
+            "note" if !inside.contains("<chord") => at = at.saturating_add(duration()),
+            "forward" => at = at.saturating_add(duration()),
+            "backup" => at = at.saturating_sub(duration()),
+            "barline" if !inside.contains("location=\"left\"") && !inside.contains("location='left'") => end = end.min(child.start),
+            _ => {}
+        }
+    }
+    Some((range.start + end, at))
+}
+
 /// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
 /// away if one of that number starts at `first`. Says which it did: true where it was put.
 pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {
