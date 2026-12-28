@@ -519,6 +519,7 @@ fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
     let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
     for child in el.children("measure") {
         let mut measure = Measure {
+            width: child.attr("width").and_then(|w| w.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.0).map(|w| w / 10.0),
             number: child.attr("number").unwrap_or_default().to_string(),
             implicit: child.attr("implicit") == Some("yes"),
             ..Measure::default()
@@ -543,6 +544,8 @@ fn composer(root: &El) -> String {
 }
 
 const MAX_CREDIT_LINES: usize = 6;
+/// A publisher's notice for several rights holders runs to about ten lines.
+const MAX_NOTICE_LINES: usize = 12;
 
 /// The centred credits of the first page other than the title, split into the lines that go
 /// under the title and those that go to the foot of the page.
@@ -568,7 +571,7 @@ fn credits(root: &El, title: &str) -> (Vec<String>, Vec<String>) {
     }
     footer.retain(|l| !l.is_empty());
     subtitles.truncate(MAX_CREDIT_LINES);
-    footer.truncate(MAX_CREDIT_LINES);
+    footer.truncate(MAX_NOTICE_LINES);
     (subtitles, footer)
 }
 

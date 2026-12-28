@@ -57,6 +57,8 @@ pub struct TextSizes {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measure {
+    /// How wide the file's own layout made the measure, in staff spaces.
+    pub width: Option<f32>,
     /// The printed number, which need not be numeric ("1", "12a", "X1").
     pub number: String,
     /// A pickup or split bar that is not counted and need not be full.

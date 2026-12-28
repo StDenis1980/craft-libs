@@ -140,6 +140,22 @@ pub fn articulation(name: &str, above: bool) -> Option<char> {
     })
 }
 
+/// The single sign SMuFL has for a common dynamic, spaced better than its letters.
+pub fn dynamic_sign(name: &str) -> Option<char> {
+    Some(match name {
+        "pp" => '\u{E52B}',
+        "mp" => '\u{E52C}',
+        "mf" => '\u{E52D}',
+        "ff" => '\u{E52F}',
+        "fp" => '\u{E534}',
+        "sf" => '\u{E536}',
+        "sfz" => '\u{E539}',
+        "ppp" => '\u{E52A}',
+        "fff" => '\u{E530}',
+        _ => return None,
+    })
+}
+
 /// The dynamic as glyphs, or `None` if it has a letter SMuFL draws no dynamic for.
 pub fn dynamic(name: &str) -> Option<Vec<char>> {
     name.chars()

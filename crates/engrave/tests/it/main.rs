@@ -477,3 +477,93 @@ fn jazz_slides_stand_beside_their_head_and_a_shake_over_it() {
     assert!(scoop.0 < head.0 && fall.0 > head.0, "{scoop:?} {head:?} {fall:?}");
     assert!(shake.1 < head.1 - 1.0, "{shake:?} {head:?}");
 }
+
+#[test]
+fn a_slur_broken_over_two_lines_goes_over_the_fermatas_of_both() {
+    let high = |notations: &str| {
+        note("", "E", 512, "half").replace("<octave>4", "<octave>5").replace("</note>", &format!("<notations>{notations}</notations></note>"))
+    };
+    let new_line = r#"<print new-system="yes"/>"#;
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>256</divisions></attributes>{}{}</measure><measure number="2">{new_line}{}{}</measure></part></score-partwise>"#,
+        high(r#"<slur type="start" number="1"/>"#),
+        high("<fermata/>"),
+        high("<fermata/>"),
+        high(r#"<slur type="stop" number="1"/>"#),
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let curves: Vec<_> = pages[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Curve { x1, y1, x2, y2, height } => Some((*x1, *y1, *x2, *y2, *height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(curves.len(), 2);
+    for (x, y) in glyphs(&pages, '\u{E4C0}') {
+        // The half of the slur on this fermata's line.
+        let (x1, y1, x2, y2, height) = *curves.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs())).unwrap();
+        let t = (x + 0.6 - x1) / (x2 - x1);
+        let at = y1 + (y2 - y1) * t * t * (3.0 - 2.0 * t) + 3.0 * t * (1.0 - t) * height;
+        assert!(at < y - 1.1, "slur at {at}, fermata {y}");
+    }
+}
+
+#[test]
+fn a_slur_over_notes_with_stems_both_ways_goes_above_them() {
+    // A stem up under the middle line, then a stem down above it.
+    let slurred = |octave: &str, kind: &str| {
+        note("", "A", 512, "half")
+            .replace("<octave>4", octave)
+            .replace("</note>", &format!(r#"<notations><slur type="{kind}" number="1"/></notations></note>"#))
+    };
+    let pages = pages_of(&(slurred("<octave>4", "start") + &slurred("<octave>5", "stop")), 1);
+    let height = pages[0].items.iter().find_map(|i| if let Item::Curve { height, .. } = i { Some(*height) } else { None });
+    assert!(height.unwrap() < 0.0, "the slur bows downwards: {height:?}");
+}
+
+#[test]
+fn a_long_foot_line_is_made_to_fit_the_page() {
+    let options = Options::default();
+    let mut long = score(&note("", "C", 1024, "whole"), 1);
+    long.footer = vec!["All rights reserved. ".repeat(12)];
+    let pages = engrave(&long, &options).unwrap();
+    let (size, text) = pages[0]
+        .items
+        .iter()
+        .find_map(|i| if let Item::Text { size, text, .. } = i { (text.len() > 100).then_some((*size, text)) } else { None })
+        .unwrap();
+    assert!(size * 0.45 * (text.len() as f32) < options.width, "size {size}");
+}
+
+#[test]
+fn a_last_line_the_file_filled_reaches_the_margin() {
+    let options = Options::default();
+    let reach = |width: &str| {
+        let xml = format!(
+            r#"<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1"><measure number="1" {width}><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>"#
+        );
+        let score = import_musicxml(xml.as_bytes()).unwrap().score;
+        let pages = engrave(&score, &options).unwrap();
+        pages[0].items.iter().filter_map(|i| if let Item::Line { x2, .. } = i { Some(*x2) } else { None }).fold(0.0, f32::max)
+    };
+    let margin = options.width - options.margin;
+    assert!((reach(r#"width="10000""#) - margin).abs() < 1.0);
+    assert!(reach(r#"width="100""#) < margin / 2.0);
+}
+
+#[test]
+fn a_signature_repeated_by_the_file_is_not_drawn_again() {
+    let measure = "<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>".to_string() + &note("", "C", 768, "half");
+    let pages = pages_of(&measure, 40);
+    assert_eq!(glyphs(&pages, '\u{E083}').len(), 1, "one 3 over the 4, at the start");
+}
+
+#[test]
+fn a_repeat_ends_with_a_heavy_line_though_the_file_names_no_style() {
+    let measure = note("", "C", 1024, "whole") + r#"<barline location="right"><repeat direction="backward"/></barline>"#;
+    let pages = pages_of(&(measure), 2);
+    let heavy = pages[0].items.iter().filter(|i| matches!(i, Item::Line { width, x1, x2, .. } if *width > 0.4 && x1 == x2)).count();
+    assert_eq!(heavy, 2);
+}
