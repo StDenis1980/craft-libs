@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use craft_xml::{El, Options};
 
-use crate::model::{PageSetup, TextSizes};
+use crate::model::{Group, PageSetup, TextSizes};
 use crate::{
     Barline, Change, ChangeKind, Degree, Direction, DirectionKind, Event, Harmony, Lyric, Measure, Note, NoteValue, Part, Pitch, PitchClass, Score,
     Span, Step, Time,
@@ -633,6 +633,37 @@ pub(crate) fn root_file(bytes: &[u8]) -> Result<(String, Vec<u8>), Error> {
     Ok((path.to_string(), score))
 }
 
+/// More than any score needs, so that a damaged one cannot ask for millions.
+const MAX_GROUPS: usize = 64;
+
+/// The part groups of the part list, by the order of their `score-part`s.
+fn part_groups(root: &El) -> Vec<Group> {
+    let mut open: Vec<(&str, Group)> = Vec::new();
+    let mut groups = Vec::new();
+    let mut count = 0;
+    for el in root.child("part-list").into_iter().flat_map(El::elements) {
+        match (el.name.as_str(), el.attr("type")) {
+            ("score-part", _) => count += 1,
+            ("part-group", Some("start")) if open.len() + groups.len() < MAX_GROUPS => {
+                let symbol = text(el, "group-symbol").unwrap_or_default();
+                let barline = text(el, "group-barline").is_some_and(|b| b == "yes");
+                open.push((el.attr("number").unwrap_or("1"), Group { first: count, last: count, symbol, barline }));
+            }
+            ("part-group", Some("stop")) => {
+                let number = el.attr("number").unwrap_or("1");
+                if let Some(at) = open.iter().rposition(|(n, _)| *n == number) {
+                    let (_, group) = open.remove(at);
+                    if count > group.first {
+                        groups.push(Group { last: count - 1, ..group });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    groups
+}
+
 /// Reads a `score-partwise` MusicXML document, plain (`.musicxml`) or compressed (`.mxl`).
 ///
 /// A file whose tags do not close (a cut-off download) is refused rather than read in part.
@@ -674,5 +705,5 @@ pub fn import_musicxml(bytes: &[u8]) -> Result<Import, Error> {
     let skipped = log.0.into_iter().map(|(element, count)| Skipped { element, count }).collect();
     let (subtitles, footer) = credits(&root, &title);
     let page = page_setup(&root).map(|p| PageSetup { text: text_sizes(&root, p.space_mm, &title, &subtitles, &footer), ..p });
-    Ok(Import { score: Score { page, title, subtitles, footer, composer: composer(&root), parts }, skipped })
+    Ok(Import { score: Score { page, title, subtitles, footer, composer: composer(&root), parts, groups: part_groups(&root) }, skipped })
 }

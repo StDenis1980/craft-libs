@@ -13,6 +13,19 @@ pub struct Score {
     pub title: String,
     pub composer: String,
     pub parts: Vec<Part>,
+    /// Instruments the file joins at the left of each line.
+    pub groups: Vec<Group>,
+}
+
+/// Parts from `first` to `last`, both included, that stand together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    pub first: usize,
+    pub last: usize,
+    /// "bracket", "square", "brace", or another MusicXML symbol, which draws nothing.
+    pub symbol: String,
+    /// The barlines run on from one part of the group to the next.
+    pub barline: bool,
 }
 
 /// One instrument's line or lines.

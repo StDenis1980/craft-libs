@@ -884,6 +884,12 @@ impl Layout<'_> {
             let size = self.staves.iter().rev().find(|s| s.part == p).map_or(1.0, |s| s.size);
             let bottom = b + 4.0 * size;
             end_bar(style("right"), right, a, bottom, last, out);
+            // In a group that says so, the barline runs on down to the next part.
+            if self.score.groups.iter().any(|g| g.barline && g.first <= p && p < g.last)
+                && let Some((next, _)) = self.span(tops, p + 1, p + 1)
+            {
+                end_bar(style("right"), right, bottom, next, last, out);
+            }
             for (location, x) in [("right", right), ("left", slot.x)] {
                 let Some(name) = style(location).and_then(|b| b.fermata.as_deref()) else { continue };
                 let below = name.ends_with("-below");
@@ -1137,6 +1143,8 @@ impl Layout<'_> {
         if let (Some(a), Some(b), Some(last)) = (tops.first(), tops.last(), self.staves.last()) {
             out.push(Item::Line { x1: left, y1: *a, x2: left, y2: b + 4.0 * last.size, width: 0.16 });
         }
+        self.group_signs(tops, left, out);
+        let name_x = left - if self.score.groups.is_empty() { 2.0 } else { 2.8 };
         for (&Staff { part: p, number, size, .. }, (y, state)) in self.staves.iter().zip(tops.iter().zip(&carry.states)) {
             sized(*y, size, out, |at, out| {
                 draw_clef(state, left / size + 0.6, at, 1.0, out);
@@ -1155,7 +1163,39 @@ impl Layout<'_> {
             }
             let name = if system == 0 { long_name(part).to_string() } else { short_name(part) };
             if self.score.parts.len() > 1 {
-                out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+                out.push(Item::Text { x: name_x, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+            }
+        }
+    }
+
+    /// The top and bottom of the staves of parts `first` to `last`.
+    fn span(&self, tops: &[f32], first: usize, last: usize) -> Option<(f32, f32)> {
+        let mut rows = self.staves.iter().zip(tops).filter(|(s, _)| (first..=last).contains(&s.part));
+        let (staff, &top) = rows.next()?;
+        let (staff, bottom) = rows.next_back().map_or((staff, top), |(s, &t)| (s, t));
+        Some((top, bottom + 4.0 * staff.size))
+    }
+
+    /// The brackets and braces that join parts, left of the line that joins all staves.
+    fn group_signs(&self, tops: &[f32], left: f32, out: &mut Vec<Item>) {
+        for group in &self.score.groups {
+            let Some((top, bottom)) = self.span(tops, group.first, group.last) else { continue };
+            // Outside the brace of a part with two staves.
+            let braced = self.score.parts.iter().take(group.last + 1).skip(group.first).any(|p| p.staves > 1);
+            let x = left - if braced { 2.1 } else { 0.8 };
+            match group.symbol.as_str() {
+                "bracket" => {
+                    out.push(Item::Line { x1: x, y1: top - 0.1, x2: x, y2: bottom + 0.1, width: 0.45 });
+                    out.push(Item::Glyph { x: x - 0.23, y: top, code: glyph::BRACKET_TOP, scale: 1.0 });
+                    out.push(Item::Glyph { x: x - 0.23, y: bottom, code: glyph::BRACKET_BOTTOM, scale: 1.0 });
+                }
+                "square" => {
+                    for (x1, y1, x2, y2) in [(x, top, x, bottom), (x, top, left, top), (x, bottom, left, bottom)] {
+                        out.push(Item::Line { x1, y1, x2, y2, width: 0.16 });
+                    }
+                }
+                "brace" => out.push(Item::Glyph { x: x - 0.6, y: bottom, code: glyph::BRACE, scale: (bottom - top) / 4.0 }),
+                _ => {}
             }
         }
     }

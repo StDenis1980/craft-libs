@@ -567,3 +567,26 @@ fn a_repeat_ends_with_a_heavy_line_though_the_file_names_no_style() {
     let heavy = pages[0].items.iter().filter(|i| matches!(i, Item::Line { width, x1, x2, .. } if *width > 0.4 && x1 == x2)).count();
     assert_eq!(heavy, 2);
 }
+
+#[test]
+fn a_group_of_instruments_gets_a_bracket_and_runs_its_barlines_through() {
+    let part = |id: &str| format!(r#"<part id="{id}"><measure number="1"><note><rest measure="yes"/><duration>4</duration></note></measure></part>"#);
+    let uprights = |barline: &str| {
+        let xml = format!(
+            r#"<score-partwise><part-list><part-group type="start" number="1"><group-symbol>bracket</group-symbol>{barline}</part-group><score-part id="P1"><part-name/></score-part><score-part id="P2"><part-name/></score-part><part-group type="stop" number="1"/></part-list>{}{}</score-partwise>"#,
+            part("P1"),
+            part("P2")
+        );
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        assert_eq!(glyphs(&pages, '\u{E003}').len(), 1);
+        // The barlines at the right, which are thin upright lines away from the left margin.
+        pages[0]
+            .items
+            .iter()
+            .filter_map(
+                |i| if let Item::Line { x1, y1, y2, x2, width } = i { (x1 == x2 && *x1 > 20.0 && *width < 0.2).then_some(y2 - y1) } else { None },
+            )
+            .count()
+    };
+    assert_eq!(uprights("<group-barline>yes</group-barline>"), uprights("") + 1);
+}
