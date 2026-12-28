@@ -998,6 +998,24 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Ends the measure with a double bar line, or takes it away.
+    pub fn toggle_double_bar(&mut self, measure: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = signs::toggle_double_bar(&self.text, measure).ok_or(EditError::RepeatMeasure)?;
+        self.replace_all(text)
+    }
+
+    /// Puts a segno or a coda over the measure, or takes it away.
+    pub fn toggle_sign(&mut self, measure: usize, coda: bool) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = signs::toggle_sign(&self.text, measure, if coda { "coda" } else { "segno" }).ok_or(EditError::NoNote)?;
+        self.replace_all(text)
+    }
+
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
     /// a note where such a hairpin starts, takes it away.
     pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {

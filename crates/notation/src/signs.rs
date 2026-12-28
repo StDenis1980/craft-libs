@@ -653,6 +653,76 @@ pub(crate) fn toggle_break(text: &str, index: usize, page: bool) -> Option<Strin
     Some(out)
 }
 
+/// Ends measure `index` with a double bar line in every part, or takes it away. `None`
+/// where a repeat stands: that line is already spoken for.
+pub(crate) fn toggle_double_bar(text: &str, index: usize) -> Option<String> {
+    let parts = measure_ranges(text)?;
+    let right = |measure: &str| {
+        children(measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+            let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+            !tag.contains("location=") || tag.contains("right")
+        })
+    };
+    let top = text.get(parts.first()?.get(index)?.clone())?;
+    let there = right(top).is_some_and(|r| top.get(r).is_some_and(|b| b.contains("light-light")));
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let mut measure = text.get(range.clone())?.to_string();
+        match right(&measure) {
+            Some(bar) => {
+                if measure.get(bar.clone())?.contains("<repeat") {
+                    return None;
+                }
+                let mut new = without(measure.get(bar.clone())?, &["bar-style"])?;
+                if !there {
+                    if new.ends_with("/>") {
+                        new.truncate(new.len() - 2);
+                        new.push_str("></barline>");
+                    }
+                    let open = new.find('>')? + 1;
+                    new.insert_str(open, "<bar-style>light-light</bar-style>");
+                }
+                let empty = children(&new)?.is_empty();
+                measure.replace_range(bar, if empty { "" } else { &new });
+            }
+            None if !there => {
+                let at = measure.rfind("</measure>")?;
+                measure.insert_str(at, "  <barline location=\"right\"><bar-style>light-light</bar-style></barline>\n    ");
+            }
+            None => {}
+        }
+        out.replace_range(range.clone(), &measure);
+    }
+    Some(out)
+}
+
+/// Puts a segno or coda (`name`) over the start of measure `index`, on the top part where
+/// every player's sheet takes it from, or takes it away.
+pub(crate) fn toggle_sign(text: &str, index: usize, name: &str) -> Option<String> {
+    let range = measure_ranges(text)?.into_iter().next()?.into_iter().nth(index)?;
+    let mut measure = text.get(range.clone())?.to_string();
+    let inside = children(&measure)?;
+    let bare = format!("<{name}/>");
+    let there: Vec<Range<usize>> = inside
+        .iter()
+        .filter(|c| c.0 == "direction" && measure.get(c.1.clone()).is_some_and(|d| d.contains(&bare) || d.contains(&format!("<{name} "))))
+        .map(|c| c.1.clone())
+        .collect();
+    if there.is_empty() {
+        let first = inside.iter().find(|c| !matches!(c.0.as_str(), "print" | "attributes" | "barline")).map(|c| c.1.start);
+        let at = first.or_else(|| measure.rfind("</measure>"))?;
+        measure.insert_str(at, &format!("<direction placement=\"above\"><direction-type>{bare}</direction-type></direction>\n      "));
+    } else {
+        for found in there.into_iter().rev() {
+            measure.replace_range(found, "");
+        }
+    }
+    let mut out = text.to_string();
+    out.replace_range(range, &measure);
+    Some(out)
+}
+
 /// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
 /// away if one of that number starts at `first`. Says which it did: true where it was put.
 pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {

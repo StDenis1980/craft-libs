@@ -362,3 +362,17 @@ fn a_system_break_is_put_and_taken_away() {
     assert!(editor.import().score.parts[0].measures[1].new_page);
     assert!(broken(&editor));
 }
+
+#[test]
+fn a_double_bar_and_a_segno_are_put_and_taken_away() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><note><rest measure="yes"/><duration>4</duration></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    let first = |editor: &Editor| editor.import().score.parts[0].measures[0].clone();
+    editor.toggle_double_bar(0).unwrap();
+    editor.toggle_sign(0, false).unwrap();
+    assert!(first(&editor).barlines.iter().any(|b| b.style.as_deref() == Some("light-light")));
+    assert!(first(&editor).directions.iter().any(|d| d.kind == DirectionKind::Sign("segno".into())));
+    editor.toggle_double_bar(0).unwrap();
+    editor.toggle_sign(0, false).unwrap();
+    assert!(first(&editor).barlines.is_empty() && first(&editor).directions.is_empty());
+}
