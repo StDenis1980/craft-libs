@@ -680,3 +680,25 @@ fn a_hairpin_stays_with_its_staff_over_a_high_note_of_the_one_below() {
     // The lower staff's note sits on its top line; the hairpin ends well above it.
     assert!(lowest > f32::MIN && lowest < heads[1].1 - 1.8, "{lowest} {heads:?}");
 }
+
+#[test]
+fn staves_move_apart_for_notes_far_on_ledger_lines() {
+    let part = |id: &str, step: &str, octave: u8| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>4</duration><type>whole</type></note></measure></part>"#
+        )
+    };
+    let apart = |upper: u8, lower: u8| {
+        let xml = format!(
+            r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+            part("P1", "C", upper),
+            part("P2", "C", lower)
+        );
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        let mut heads = glyphs(&pages, '\u{E0A2}');
+        heads.sort_by(|a, b| a.1.total_cmp(&b.1));
+        heads[1].1 - heads[0].1
+    };
+    // Low above high: the usual distance would print one over the other.
+    assert!(apart(3, 6) > 1.0, "{}", apart(3, 6));
+}

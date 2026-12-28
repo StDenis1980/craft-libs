@@ -8,7 +8,7 @@ use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef
 
 use crate::chord::chord_name;
 use crate::measure::{Spacing, lyric_size, new_meter, space};
-use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
+use crate::notes::{self, Anchored, Clef, Point, StaffNotes, step_number, y_of};
 use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
 const MAX_MEASURES: usize = 10_000;
@@ -381,21 +381,56 @@ fn staff_offsets(score: &Score) -> Result<(Staves, f32), Error> {
     Ok((staves, y))
 }
 
+/// How far the notes of these measures go above the top line and below the bottom line of
+/// their staff, in staff spaces.
+fn reach(score: &Score, staff: &Staff, members: &[usize]) -> (f32, f32) {
+    let (mut high, mut low) = (0.0f32, 0.0f32);
+    let (Some(part), Some(&first), Some(&last)) = (score.parts.get(staff.part), members.first(), members.last()) else {
+        return (high, low);
+    };
+    let mut clef = Clef::default();
+    for (index, measure) in part.measures.iter().enumerate().take(last + 1) {
+        for change in measure.changes.iter().filter(|c| c.staff.is_none_or(|s| s == staff.number)) {
+            if let ChangeKind::Clef { sign, line, octave } = &change.kind {
+                clef = Clef::new(sign, *line, *octave);
+            }
+        }
+        if index < first {
+            continue;
+        }
+        for event in measure.events.iter().filter(|e| e.staff == staff.number) {
+            let away = i32::from(written_octaves(&staff.octaves, index, event.onset)) * 7;
+            for pitch in event.notes.iter().filter_map(|n| n.pitch) {
+                let position = step_number(pitch.step, pitch.octave) - clef.bottom - away;
+                // Half a head beyond its line; further is past what any instrument plays.
+                high = high.max(((position - 8) as f32 / 2.0 + 0.5).min(14.0) * staff.size);
+                low = low.max((-position as f32 / 2.0 + 0.5).min(14.0) * staff.size);
+            }
+        }
+    }
+    (high, low)
+}
+
 /// The top of each staff below the top of the system that starts at measure `index`: as far
 /// apart as the file puts them, and the usual distance where it says nothing.
-fn system_offsets(score: &Score, staves: &[Staff], index: usize) -> Vec<f32> {
+fn system_offsets(score: &Score, staves: &[Staff], members: &[usize]) -> Vec<f32> {
+    let index = members.first().copied().unwrap_or(0);
+    let mut lower = 0.0;
     let mut offsets: Vec<f32> = Vec::with_capacity(staves.len());
     let mut above: Option<&Staff> = None;
     for staff in staves {
         let asked = score.parts.get(staff.part).and_then(|p| p.measures.get(index));
         let asked = asked.and_then(|m| m.staff_distances.iter().find(|d| d.0 == staff.number));
+        let (high, low) = reach(score, staff, members);
         let offset = match (above, offsets.last()) {
             (Some(above), Some(&top)) => match asked {
                 Some(&(_, space)) => top + 4.0 * above.size + space,
-                None => top + staff.offset - above.offset,
+                // As usual, or further where notes on ledger lines would meet.
+                None => top + (staff.offset - above.offset).max(4.0 * above.size + lower + high + 1.0),
             },
             _ => staff.offset,
         };
+        lower = low;
         offsets.push(offset);
         above = Some(staff);
     }
@@ -1579,7 +1614,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let bottom = options.height - options.margin - if once { 0.0 } else { foot_room(score, options) };
     // Which systems share a page, and where each sits on it.
     let advance = layout.advance();
-    let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m.first().copied().unwrap_or(0))).collect();
+    let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m)).collect();
     // From a system's top to the bottom line of its last staff.
     let size = layout.staves.last().map_or(1.0, |s| s.size);
     let depth = |number: usize| offsets.get(number).and_then(|o| o.last()).map_or(0.0, |o| o + 4.0 * size);

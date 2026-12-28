@@ -22,7 +22,7 @@ pub struct Clef {
     pub bottom: i32,
 }
 
-fn step_number(step: Step, octave: i8) -> i32 {
+pub fn step_number(step: Step, octave: i8) -> i32 {
     let letter = match step {
         Step::C => 0,
         Step::D => 1,
