@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef, Part, Pitch, Score, TextSizes, Time};
 
 use crate::chord::chord_name;
-use crate::measure::{Spacing, lyric_size, space};
+use crate::measure::{Spacing, lyric_size, new_meter, space};
 use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
 use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
@@ -653,7 +653,7 @@ impl Layout<'_> {
                         draw_key(*fifths, state.clef, lead_x, top, &mut sheet.items)
                     };
                 }
-                ChangeKind::Meter { beats, beat_type } if slot.index > 0 => {
+                ChangeKind::Meter { beats, beat_type } if slot.index > 0 && self.changes_meter(p, slot.index, beats, *beat_type) => {
                     draw_meter(beats, *beat_type, lead_x, top, &mut sheet.items);
                 }
                 _ => {}
@@ -663,7 +663,13 @@ impl Layout<'_> {
         let mut xs = Vec::with_capacity(events.len());
         let mut clefs = Vec::with_capacity(events.len());
         for event in &events {
-            let grace = if event.grace { 1.4 } else { 0.0 };
+            // A grace note also stands clear of the accidentals of the note it leads to.
+            let signed = |e: &&Event| !e.grace && e.onset == event.onset && e.notes.iter().any(|n| n.accidental.is_some());
+            let grace = match event.grace {
+                true if events.iter().any(signed) => 2.7,
+                true => 1.4,
+                false => 0.0,
+            };
             xs.push(note_x(event.onset) - grace);
             let mut clef = state.clef;
             for change in measure.changes.iter().filter(|c| applies(c.staff) && c.onset <= event.onset) {
@@ -779,7 +785,11 @@ impl Layout<'_> {
                 DirectionKind::Dynamic(name) => {
                     let width = name.chars().count() as f32 * 1.4 * scale;
                     // The letters of a dynamic rise well above their baseline: an f by 1.8 spaces.
-                    let y = clear(drawn, x, top + 4.0 * size + 2.8 * scale, width, 1.8 * scale, 0.6 * scale, false);
+                    let usual = top + 4.0 * size + 2.8 * scale;
+                    let y = clear(drawn, x, usual, width, 1.8 * scale, 0.6 * scale, false);
+                    // It stays with its own staff, even if that means lying on a slur.
+                    let lowest = floor(direction.staff) - 0.8;
+                    let y = if y > lowest { usual.min(lowest) } else { y };
                     dynamic(name, x, y, scale, out);
                 }
                 DirectionKind::Text { text, bold, boxed, below } => {
@@ -850,7 +860,8 @@ impl Layout<'_> {
                         if let Some((from, grows)) = carry.wedges.remove(&p) {
                             // Under every note between its ends on this system.
                             let start = if from.system == slot.system { from.point.x } else { self.left(slot.system) };
-                            point.y = under(out, start, point.y, x - start + 1.0, 0.7, (top, floor(direction.staff)));
+                            let below = floor(direction.staff);
+                            point.y = under(out, start, point.y, x - start + 1.0, 0.7, (top, below)).min(below - 1.0);
                             hairpin(from, point, slot.system, grows, self.left(slot.system), out);
                         }
                     } else {
@@ -1007,7 +1018,9 @@ fn repeat_dots(x: f32, top: f32, out: &mut Vec<Item>) {
 
 fn end_bar(bar: Option<&Barline>, x: f32, top: f32, bottom: f32, last: bool, out: &mut Vec<Item>) {
     let line = |x: f32, width: f32| Item::Line { x1: x, y1: top, x2: x, y2: bottom, width };
-    let style = bar.and_then(|b| b.style.as_deref()).unwrap_or(if last { "light-heavy" } else { "regular" });
+    // The end of a repeat is heavy whether or not the file says so.
+    let usual = if last || bar.is_some_and(|b| b.repeat.is_some()) { "light-heavy" } else { "regular" };
+    let style = bar.and_then(|b| b.style.as_deref()).unwrap_or(usual);
     match style {
         "light-heavy" => out.extend([line(x - 0.75, 0.16), line(x - 0.2, 0.5)]),
         "light-light" => out.extend([line(x - 0.5, 0.16), line(x, 0.16)]),
@@ -1161,7 +1174,8 @@ impl Layout<'_> {
         let notes: f32 = found().map(|s| s.notes).sum();
         let leads: f32 = found().map(|s| s.lead).sum();
         // A new time signature on the next line is announced at the end of this one.
-        let coming = line.measures.last().and_then(|last| self.meter_at(last + 1));
+        // A file may repeat the signature in force, which is not a change.
+        let coming = line.measures.last().and_then(|&last| self.meter_at(last + 1).filter(|next| self.meter_in_force(last).as_ref() != Some(next)));
         let announced = if coming.is_some() { 3.0 } else { 0.0 };
         let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full, and its
@@ -1235,6 +1249,15 @@ impl Layout<'_> {
             ChangeKind::Meter { beats, beat_type } => Some((beats.clone(), *beat_type)),
             _ => None,
         })
+    }
+
+    fn changes_meter(&self, part: usize, index: usize, beats: &[u32], beat_type: u32) -> bool {
+        self.score.parts.get(part).is_some_and(|p| new_meter(&p.measures, index, beats, beat_type))
+    }
+
+    /// The time signature that holds in measure `index`.
+    fn meter_in_force(&self, index: usize) -> Option<(Vec<u32>, u32)> {
+        (0..=index).rev().find_map(|i| self.meter_at(i))
     }
 
     fn first_meter(&self, tops: &[f32], out: &mut Vec<Item>) {

@@ -552,3 +552,18 @@ fn a_last_line_the_file_filled_reaches_the_margin() {
     assert!((reach(r#"width="10000""#) - margin).abs() < 1.0);
     assert!(reach(r#"width="100""#) < margin / 2.0);
 }
+
+#[test]
+fn a_signature_repeated_by_the_file_is_not_drawn_again() {
+    let measure = "<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>".to_string() + &note("", "C", 768, "half");
+    let pages = pages_of(&measure, 40);
+    assert_eq!(glyphs(&pages, '\u{E083}').len(), 1, "one 3 over the 4, at the start");
+}
+
+#[test]
+fn a_repeat_ends_with_a_heavy_line_though_the_file_names_no_style() {
+    let measure = note("", "C", 1024, "whole") + r#"<barline location="right"><repeat direction="backward"/></barline>"#;
+    let pages = pages_of(&(measure), 2);
+    let heavy = pages[0].items.iter().filter(|i| matches!(i, Item::Line { width, x1, x2, .. } if *width > 0.4 && x1 == x2)).count();
+    assert_eq!(heavy, 2);
+}
