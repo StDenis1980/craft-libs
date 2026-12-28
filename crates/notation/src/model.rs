@@ -76,6 +76,8 @@ pub struct Measure {
     pub number: String,
     /// A pickup or split bar that is not counted and need not be full.
     pub implicit: bool,
+    /// How many measures of rest this one stands for on a player's sheet; 0 or 1 for itself.
+    pub rest_count: u32,
     /// The file starts a new system here.
     pub new_system: bool,
     /// The file starts a new page here.
@@ -318,10 +320,38 @@ impl Score {
                 }
             }
         }
+        part.measures = gather_rests(part.measures);
         let mut subtitles = self.subtitles.clone();
         subtitles.extend(Some(part.name.clone()).filter(|name| !name.is_empty() && self.parts.len() > 1));
         part.name_hidden = true;
         part.abbreviation_hidden = true;
         Some(Score { subtitles, parts: vec![part], groups: Vec::new(), ..self.clone() })
     }
+}
+
+/// Runs of empty measures as one that says how many they are. A run ends where a player
+/// needs to see something: a mark, a change, a repeat or an ending.
+fn gather_rests(measures: Vec<Measure>) -> Vec<Measure> {
+    let silent = |m: &Measure| !m.implicit && m.harmonies.is_empty() && m.events.iter().all(|e| e.notes.is_empty());
+    let plain_end = |m: &Measure| m.barlines.iter().all(|b| b.location == "right" && b.repeat.is_none() && b.ending.is_none() && b.fermata.is_none());
+    let mut out: Vec<Measure> = Vec::with_capacity(measures.len());
+    // The last of `out` is silent and can still take more.
+    let mut open = false;
+    for measure in measures {
+        if open
+            && silent(&measure)
+            && measure.changes.is_empty()
+            && measure.directions.is_empty()
+            && plain_end(&measure)
+            && let Some(run) = out.last_mut()
+        {
+            run.rest_count = run.rest_count.max(1) + 1;
+            open = measure.barlines.is_empty();
+            run.barlines.extend(measure.barlines);
+            continue;
+        }
+        open = silent(&measure) && measure.barlines.iter().all(|b| b.location == "left");
+        out.push(measure);
+    }
+    out
 }

@@ -121,6 +121,8 @@ pub struct StaffNotes<'a> {
     pub events: Vec<&'a Event>,
     pub width: f32,
     pub left: f32,
+    /// How many measures of rest a measure rest here stands for; 0 or 1 for itself.
+    pub rest_count: u32,
     /// Events of this staff beamed to notes of another staff, and whether their stems go up.
     /// Their stems and beams are drawn by the caller, which sees both staves.
     pub crossed: Vec<(&'a Event, bool)>,
@@ -312,9 +314,28 @@ fn fills_bar(event: &Event, staff: &StaffNotes) -> bool {
     is_measure_rest(event) || (alone && event.onset == craft_notation::Time::ZERO && event.value == Some(NoteValue::Whole))
 }
 
+/// The bar across a measure that stands for several, with their number over it.
+fn long_rest(staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
+    let (left, right) = (staff.left + 1.5, staff.left + staff.width - 1.5);
+    let middle = y_of(staff.top, 4);
+    out.push(Item::Line { x1: left, y1: middle, x2: right, y2: middle, width: 0.7 });
+    for x in [left, right] {
+        out.push(Item::Line { x1: x, y1: y_of(staff.top, 6), x2: x, y2: y_of(staff.top, 2), width: 0.16 });
+    }
+    let digits: Vec<u32> = staff.rest_count.min(9999).to_string().chars().filter_map(|c| c.to_digit(10)).collect();
+    let from = staff.left + staff.width / 2.0 - digits.len() as f32 * 0.85;
+    for (i, digit) in digits.iter().enumerate() {
+        out.push(Item::Glyph { x: from + i as f32 * 1.7, y: staff.top - 1.6, code: glyph::time_digit(*digit), scale: 1.0 });
+    }
+    (staff.left + staff.width / 2.0, middle)
+}
+
 /// Draws a rest and returns its middle.
 fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     let full = fills_bar(p.event, staff);
+    if full && staff.rest_count > 1 {
+        return long_rest(staff, out);
+    }
     let whole = full || p.value == NoteValue::Whole;
     let value = if whole { NoteValue::Whole } else { p.value };
     let x = if full { staff.left + staff.width / 2.0 - 0.6 } else { p.x };

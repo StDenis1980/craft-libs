@@ -137,7 +137,9 @@ pub fn space(score: &Score, index: usize) -> Spacing {
         let text = if text > 0.0 { text + 0.6 } else { 0.0 };
         x += width.max(chords.get(onset).copied().unwrap_or(0.0)).max(text);
     }
-    Spacing { columns, notes: x.max(6.0), lead }
+    // A long rest needs a bar wide enough to read as one.
+    let long = score.parts.iter().any(|p| p.measures.get(index).is_some_and(|m| m.rest_count > 1));
+    Spacing { columns, notes: x.max(if long { 12.0 } else { 6.0 }), lead }
 }
 
 impl Spacing {

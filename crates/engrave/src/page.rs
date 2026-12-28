@@ -707,7 +707,16 @@ impl Layout<'_> {
         let lower = |group: &[&Event]| group.iter().map(|e| e.staff).min().is_some_and(|first| number > first);
         let beamed =
             cross.groups.get(p).into_iter().flatten().flat_map(|g| g.iter().filter(|e| e.staff == number).map(move |e| (*e, lower(g)))).collect();
-        let staff = StaffNotes { top, xs, clefs, events, left: (slot.x + slot.lead) / size, width: (slot.width - slot.lead) / size, crossed: beamed };
+        let staff = StaffNotes {
+            top,
+            xs,
+            clefs,
+            events,
+            left: (slot.x + slot.lead) / size,
+            width: (slot.width - slot.lead) / size,
+            rest_count: measure.rest_count,
+            crossed: beamed,
+        };
         let mut rests = Vec::new();
         let mut anchored = notes::draw(&staff, (words / size, lyric_size(self.score)), &mut sheet.items, &mut rests);
         if let Some(drawn) = sheet.items.get_mut(from..) {

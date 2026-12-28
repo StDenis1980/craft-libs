@@ -324,3 +324,20 @@ fn a_part_takes_the_marks_written_over_the_top_part() {
     assert!(cello.subtitles.iter().any(|s| s == "Cello"));
     assert!(score.single_part(2).is_none());
 }
+
+#[test]
+fn a_parts_long_rest_is_one_measure_up_to_the_next_thing_to_see() {
+    let rest = |mark: &str| format!(r#"<measure number="1">{mark}<note><rest measure="yes"/><duration>4</duration></note></measure>"#);
+    let note = r#"<measure number="5"><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure>"#;
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">{}{}{}{}{note}{}</part></score-partwise>"#,
+        rest(""),
+        rest(""),
+        rest("<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>"),
+        rest(""),
+        rest("")
+    );
+    let score = import_musicxml(xml.as_bytes()).unwrap().score;
+    let counts: Vec<u32> = score.single_part(0).unwrap().parts[0].measures.iter().map(|m| m.rest_count.max(1)).collect();
+    assert_eq!(counts, [2, 2, 1, 1]);
+}
