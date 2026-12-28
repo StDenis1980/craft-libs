@@ -107,10 +107,12 @@ pub enum EditError {
     TripletInUse,
     #[error("that is not a chord symbol this program knows")]
     UnknownChord,
-    #[error("the measure copied has another time signature")]
+    #[error("what was copied has another time signature")]
     ClipMeter,
-    #[error("the measure copied has another number of staves")]
+    #[error("what was copied has another number of staves")]
     ClipStaves,
+    #[error("there are not enough measures left for what was copied")]
+    ClipTooLong,
 }
 
 pub struct Editor {
@@ -776,25 +778,26 @@ impl Editor {
         self.apply(edits)
     }
 
-    /// The music of a part's measure, to [`Editor::paste_measure`] elsewhere.
-    pub fn copy_measure(&self, part: usize, measure: usize) -> Result<Clip, EditError> {
+    /// The music of a part's measures `first` to `last`, to [`Editor::paste_measures`] elsewhere.
+    pub fn copy_measures(&self, part: usize, first: usize, last: usize) -> Result<Clip, EditError> {
         if !self.editable {
             return Err(EditError::Encoding);
         }
         let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
-        clip::copy(&self.text, part, measure, staves).ok_or(EditError::NoNote)
+        clip::copy(&self.text, part, first, last, staves).ok_or(EditError::NoNote)
     }
 
-    /// Puts the copied music in place of what the measure holds. Ties, slurs and hairpins
-    /// that led out of the copy are left behind.
-    pub fn paste_measure(&mut self, part: usize, measure: usize, clip: &Clip) -> Result<(), EditError> {
+    /// Puts the copied music in place of what the measures from `first` on hold, as one step.
+    /// Ties, slurs and hairpins that led out of the copy are left behind.
+    pub fn paste_measures(&mut self, part: usize, first: usize, clip: &Clip) -> Result<(), EditError> {
         if !self.editable {
             return Err(EditError::Encoding);
         }
         let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
-        let text = clip::paste(&self.text, part, measure, staves, clip).map_err(|e| match e {
+        let text = clip::paste(&self.text, part, first, staves, clip).map_err(|e| match e {
             clip::PasteError::Meter => EditError::ClipMeter,
             clip::PasteError::Staves => EditError::ClipStaves,
+            clip::PasteError::TooLong => EditError::ClipTooLong,
             clip::PasteError::Unwritable => EditError::Unwritable,
         })?;
         self.replace_all(text)
