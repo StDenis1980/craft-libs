@@ -305,3 +305,22 @@ fn words_and_chord_symbols_are_typed_over_notes() {
     assert!(measure.harmonies.is_empty());
     assert_eq!(measure.events.iter().map(|e| e.lyrics.len()).sum::<usize>(), 1);
 }
+
+#[test]
+fn a_part_takes_the_marks_written_over_the_top_part() {
+    let part = |id: &str, mark: &str| {
+        format!(r#"<part id="{id}"><measure number="1"><print new-page="yes"/>{mark}<note><rest/><duration>4</duration></note></measure></part>"#)
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part><score-part id="P2"><part-name>Cello</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", "<direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>"),
+        part("P2", "")
+    );
+    let score = import_musicxml(xml.as_bytes()).unwrap().score;
+    let cello = score.single_part(1).unwrap();
+    assert_eq!(cello.parts.len(), 1);
+    assert_eq!(cello.parts[0].measures[0].directions, score.parts[0].measures[0].directions);
+    assert!(!cello.parts[0].measures[0].new_page);
+    assert!(cello.subtitles.iter().any(|s| s == "Cello"));
+    assert!(score.single_part(2).is_none());
+}

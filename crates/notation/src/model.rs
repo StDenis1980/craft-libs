@@ -297,3 +297,31 @@ pub struct Barline {
     /// A pause over (or under) the bar line, named as in `Event::articulations`.
     pub fermata: Option<String>,
 }
+
+impl Score {
+    /// The part `index` as a score of its own, for a player's sheet. Tempo and rehearsal
+    /// marks, which a file writes once over the top part, come with it, and the line and
+    /// page breaks of the full score are left behind.
+    pub fn single_part(&self, index: usize) -> Option<Score> {
+        let mut part = self.parts.get(index)?.clone();
+        for (at, measure) in part.measures.iter_mut().enumerate() {
+            measure.new_system = false;
+            measure.new_page = false;
+            let shared = self.parts.first().and_then(|p| p.measures.get(at)).map_or(&[][..], |m| &m.directions);
+            for direction in shared {
+                let for_all =
+                    matches!(direction.kind, DirectionKind::Tempo { .. } | DirectionKind::Text { boxed: true, .. } | DirectionKind::Sign(_));
+                if for_all && !measure.directions.iter().any(|d| d.kind == direction.kind) {
+                    let mut direction = direction.clone();
+                    direction.staff = None;
+                    measure.directions.push(direction);
+                }
+            }
+        }
+        let mut subtitles = self.subtitles.clone();
+        subtitles.extend(Some(part.name.clone()).filter(|name| !name.is_empty() && self.parts.len() > 1));
+        part.name_hidden = true;
+        part.abbreviation_hidden = true;
+        Some(Score { subtitles, parts: vec![part], groups: Vec::new(), ..self.clone() })
+    }
+}
