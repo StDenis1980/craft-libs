@@ -548,6 +548,6 @@ fn rehearsal_letters_are_placed_evenly_or_after_double_bars() {
     assert_eq!(marks(&editor), ["", "", "", "", "A", "", ""]);
     assert_eq!(editor.letter_rehearsals(Some(50)).unwrap(), 0);
     assert_eq!(marks(&editor), ["", "", "", "", "A", "", ""], "with nowhere to put one the marks stay");
-    assert!(editor.undo());
+    assert!(editor.undo().unwrap());
     assert_eq!(marks(&editor)[3], "A", "one change to take back");
 }
