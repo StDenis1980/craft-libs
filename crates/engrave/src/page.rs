@@ -35,12 +35,21 @@ struct Open {
     system: usize,
 }
 
+/// A mark a slur passes: where it is along the line, and how high and how low it reaches.
+#[derive(Clone, Copy)]
+struct Mark {
+    x: f32,
+    top: f32,
+    bottom: f32,
+}
+
 /// Carried from measure to measure.
 #[derive(Default)]
 struct Carry {
     states: Vec<State>,
     ties: HashMap<(usize, u8, i32), Open>,
-    slurs: HashMap<(usize, String, u8), Open>,
+    /// Open slurs, each with the marks it has to pass so far.
+    slurs: HashMap<(usize, String, u8), (Open, Vec<Mark>)>,
     /// Open slides by part and number: a slide may end on the other staff.
     slides: HashMap<(usize, u8), Open>,
     /// Open wavy lines of trills by part and number.
@@ -440,6 +449,41 @@ fn pitch_key(pitch: Pitch) -> i32 {
 }
 
 /// A curve between two attachment points, split where a system ends.
+/// A slur on one line, moved and bent so that it passes outside the marks of its notes.
+fn slur_past(mut from: Point, mut to: Point, marks: &[Mark]) -> Item {
+    /// Room left between a mark and the curve.
+    const GAP: f32 = 0.3;
+    /// A higher arc would look like another staff's.
+    const HIGHEST: f32 = 4.5;
+    // Which side of the notes the slur is on: 1 under them, -1 over them.
+    let side = if from.stem_up { 1.0 } else { -1.0 };
+    // How far a mark reaches towards the slur's side.
+    let edge = |mark: &Mark| if side > 0.0 { mark.bottom } else { mark.top };
+    let beyond = |y: f32, mark_edge: f32| if side > 0.0 { y.max(mark_edge + GAP) } else { y.min(mark_edge - GAP) };
+    // An end under or over its own mark starts outside it; a bend could not get round it.
+    for mark in marks {
+        if (mark.x - from.x).abs() < 0.1 {
+            from.y = beyond(from.y, edge(mark));
+        }
+        if (mark.x - to.x).abs() < 0.1 {
+            to.y = beyond(to.y, edge(mark));
+        }
+    }
+    let length = (to.x - from.x).max(0.5);
+    let mut bend = (0.6 + length * 0.04).min(2.0);
+    for mark in marks {
+        let along = (mark.x - from.x) / length;
+        if along <= 0.05 || along >= 0.95 {
+            continue;
+        }
+        // The curve at `along` is off the straight line by 3·t·(1−t) of its bend.
+        let straight = from.y + (to.y - from.y) * along * along * (3.0 - 2.0 * along);
+        let needed = side * (edge(mark) - straight) + GAP;
+        bend = bend.max(needed / (3.0 * along * (1.0 - along))).min(HIGHEST);
+    }
+    Item::Curve { x1: from.x, y1: from.y, x2: from.x + length, y2: to.y, height: side * bend }
+}
+
 fn curve(from: Open, to: Point, system: usize, bounds: (f32, f32), out: &mut Vec<Item>, earlier: &mut Vec<Item>) {
     let bend = |p: Point| if p.stem_up { 1.0 } else { -1.0 };
     let height = |a: f32, b: f32, p: Point| bend(p) * (0.6 + (b - a).abs() * 0.04).min(2.0);
@@ -543,14 +587,23 @@ impl Layout<'_> {
             if a.event.arpeggio {
                 arpeggio(a, &mut sheet.items);
             }
+            let mark = a.marks.map(|(top, bottom)| Mark { x: a.outer.x, top, bottom });
+            let same_voice = |key: &(usize, String, u8)| key.0 == part && key.1 == a.event.voice;
+            if let Some(mark) = mark {
+                carry.slurs.iter_mut().filter(|(key, _)| same_voice(key)).for_each(|(_, (_, marks))| marks.push(mark));
+            }
             for slur in &a.event.slurs {
                 let key = (part, a.event.voice.clone(), slur.number);
                 if slur.kind == "start" {
-                    carry.slurs.insert(key, Open { point: a.outer, system: slot.system });
+                    carry.slurs.insert(key, (Open { point: a.outer, system: slot.system }, mark.into_iter().collect()));
                 } else if slur.kind == "stop"
-                    && let Some(from) = carry.slurs.remove(&key)
+                    && let Some((from, marks)) = carry.slurs.remove(&key)
                 {
-                    curve(from, a.outer, slot.system, bounds, &mut sheet.items, &mut sheet.earlier);
+                    if from.system == slot.system {
+                        sheet.items.push(slur_past(from.point, a.outer, &marks));
+                    } else {
+                        curve(from, a.outer, slot.system, bounds, &mut sheet.items, &mut sheet.earlier);
+                    }
                 }
             }
         }
@@ -627,6 +680,10 @@ impl Layout<'_> {
             a.heads.iter_mut().for_each(|h| fit(&mut h.1, &mut h.2));
             fit(&mut a.outer.x, &mut a.outer.y);
             fit(&mut 0.0, &mut a.over);
+            if let Some((top, bottom)) = &mut a.marks {
+                fit(&mut 0.0, top);
+                fit(&mut 0.0, bottom);
+            }
         }
         rests.iter_mut().for_each(|r| fit(&mut r.1, &mut r.2));
         for &(event, up) in &staff.crossed {
