@@ -466,3 +466,14 @@ fn a_slur_goes_over_the_fermata_it_passes() {
     // A fermata rises about 1.3 spaces from where it is set.
     assert!(at < fermata.1 - 1.1, "slur at {at}, fermata {}", fermata.1);
 }
+
+#[test]
+fn jazz_slides_stand_beside_their_head_and_a_shake_over_it() {
+    let marked = note("", "C", 1024, "whole")
+        .replace("</note>", "<notations><articulations><scoop/><falloff/></articulations><ornaments><shake/></ornaments></notations></note>");
+    let pages = pages_of(&marked, 1);
+    let head = glyphs(&pages, '\u{E0A2}')[0];
+    let (scoop, fall, shake) = (glyphs(&pages, '\u{E5D0}')[0], glyphs(&pages, '\u{E5D8}')[0], glyphs(&pages, '\u{E582}')[0]);
+    assert!(scoop.0 < head.0 && fall.0 > head.0, "{scoop:?} {head:?} {fall:?}");
+    assert!(shake.1 < head.1 - 1.0, "{shake:?} {head:?}");
+}

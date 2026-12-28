@@ -401,6 +401,17 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
             out.push(Item::Glyph { x: p.x, y: y_of(top, p.low().min(0)) + 1.2, code, scale: 1.0 });
             continue;
         }
+        // A slide into or out of a note stands beside its head.
+        let beside = match name.as_str() {
+            "scoop" | "plop" => Some(-1.5),
+            "doit" | "falloff" => Some(HEAD + 0.3),
+            _ => None,
+        };
+        if let Some(dx) = beside {
+            let Some(code) = glyph::articulation(name, above) else { continue };
+            out.push(Item::Glyph { x: p.x + dx, y: y_of(top, p.high()), code, scale: 1.0 });
+            continue;
+        }
         let high = name.starts_with("fermata")
             || matches!(
                 name.as_str(),
@@ -418,6 +429,8 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
                     | "delayed-inverted-turn"
                     | "inverted-mordent"
                     | "mordent"
+                    | "vertical-turn"
+                    | "shake"
             );
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
@@ -438,7 +451,7 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
 /// note, such as a breath mark, is out of the way of its slurs.
 fn reach(marks: &[Item], x: f32) -> Option<(f32, f32)> {
     let heights = marks.iter().filter_map(|item| match item {
-        Item::Glyph { x: at, y, code, .. } if *at < x + 0.5 && !('\u{E220}'..='\u{E222}').contains(code) => Some(*y),
+        Item::Glyph { x: at, y, code, .. } if (x - 0.5..x + 0.5).contains(at) && !('\u{E220}'..='\u{E222}').contains(code) => Some(*y),
         _ => None,
     });
     heights.fold(None, |found, y| {
