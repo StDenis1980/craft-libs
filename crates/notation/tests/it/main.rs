@@ -497,3 +497,33 @@ fn a_check_finds_what_a_player_would_stop_at_and_nothing_else() {
     // A range given by hand takes the place of the usual one.
     assert!(!check(&poor, |_, _| Some((0, 127))).iter().any(|f| matches!(f, Finding::OutOfRange { .. })));
 }
+
+#[test]
+fn a_new_piece_starts_from_the_players_and_page_of_another() {
+    use craft_notation::{Editor, INSTRUMENTS, NewScore, NoteRef, Step, new_score};
+    let pick = |id: &str| INSTRUMENTS.iter().find(|i| i.id == id).unwrap();
+    let xml = new_score(&NewScore {
+        title: "Old piece",
+        composer: "A. N.",
+        parts: vec![(pick("piano"), "Piano".into()), (pick("alto-sax"), "Sax".into())],
+        fifths: -1,
+        beats: 3,
+        beat_type: 4,
+        measures: 2,
+    })
+    .unwrap();
+    let mut old = Editor::open(xml.into_bytes()).unwrap();
+    old.write(NoteRef { part: 1, measure: 0, note: 0 }, Step::G, None).unwrap();
+    let new = Editor::open(old.emptied(5, "Next", "").unwrap()).unwrap();
+    let (before, after) = (&old.import().score, &new.import().score);
+    assert_eq!((after.title.as_str(), after.composer.as_str()), ("Next", ""));
+    assert_eq!(after.parts.len(), before.parts.len());
+    for (a, b) in after.parts.iter().zip(&before.parts) {
+        assert_eq!((&a.name, a.staves, a.program), (&b.name, b.staves, b.program));
+        assert_eq!(a.measures[0].changes, b.measures[0].changes);
+        assert_eq!(a.measures.len(), 5);
+        assert!(a.measures.iter().all(|m| m.events.iter().all(|e| e.notes.is_empty())));
+    }
+    // What is left is a score to write in, with every measure adding up.
+    assert!(craft_notation::check(after, |_, _| None).iter().all(|f| matches!(f, craft_notation::Finding::Silent { .. })));
+}

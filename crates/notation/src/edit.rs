@@ -745,6 +745,19 @@ impl Editor {
         self.set_heading(false, title)
     }
 
+    /// The score emptied to `measures` of rests, to start another piece for the same players
+    /// on the same page: a new file, with this one left as it is.
+    pub fn emptied(&self, measures: u32, title: &str, composer: &str) -> Result<Vec<u8>, EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = crate::template::emptied(&self.text, measures).ok_or(EditError::Unwritable)?;
+        let mut blank = Editor::open(text.into_bytes())?;
+        blank.set_title(title)?;
+        blank.set_composer(composer)?;
+        blank.save()
+    }
+
     /// Names another composer.
     pub fn set_composer(&mut self, composer: &str) -> Result<(), EditError> {
         self.set_heading(true, composer)
