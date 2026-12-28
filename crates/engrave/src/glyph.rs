@@ -109,7 +109,7 @@ pub fn articulation(name: &str, above: bool) -> Option<char> {
         "doit" => '\u{E5D5}',
         "falloff" => '\u{E5D8}',
         "plop" => '\u{E5E0}',
-        "shake" => '\u{E582}',
+        "shake" => '\u{E56E}',
         "vertical-turn" => '\u{E56A}',
         "strong-accent" => pick('\u{E4AC}', '\u{E4AD}'),
         "fermata" => '\u{E4C0}',

@@ -473,7 +473,7 @@ fn jazz_slides_stand_beside_their_head_and_a_shake_over_it() {
         .replace("</note>", "<notations><articulations><scoop/><falloff/></articulations><ornaments><shake/></ornaments></notations></note>");
     let pages = pages_of(&marked, 1);
     let head = glyphs(&pages, '\u{E0A2}')[0];
-    let (scoop, fall, shake) = (glyphs(&pages, '\u{E5D0}')[0], glyphs(&pages, '\u{E5D8}')[0], glyphs(&pages, '\u{E582}')[0]);
+    let (scoop, fall, shake) = (glyphs(&pages, '\u{E5D0}')[0], glyphs(&pages, '\u{E5D8}')[0], glyphs(&pages, '\u{E56E}')[0]);
     assert!(scoop.0 < head.0 && fall.0 > head.0, "{scoop:?} {head:?} {fall:?}");
     assert!(shake.1 < head.1 - 1.0, "{shake:?} {head:?}");
 }
