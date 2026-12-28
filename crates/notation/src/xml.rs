@@ -76,7 +76,46 @@ impl NoteXml {
         note
     }
 
-    fn render(&self) -> String {
+    /// A `<note>` element on its own.
+    pub fn read(xml: &str) -> Option<NoteXml> {
+        read_note(xml, 0..xml.len())
+    }
+
+    /// The same note, to be written elsewhere.
+    pub fn copy(&self) -> NoteXml {
+        NoteXml {
+            range: 0..0,
+            open: self.open.clone(),
+            children: self.children.iter().map(|c| Child { lead: c.lead.clone(), name: c.name.clone(), xml: c.xml.clone() }).collect(),
+            tail: self.tail.clone(),
+            indent: self.indent.clone(),
+            removed: false,
+            changed: true,
+            after: Vec::new(),
+        }
+    }
+
+    /// The rest of a note tied over: its pitch and place, without what is said once.
+    pub fn continuation(&self) -> NoteXml {
+        let mut note = self.chord_copy();
+        if !self.has("chord") {
+            note.drop_all(&["chord"]);
+        }
+        note
+    }
+
+    /// Whether a tie `start`s or `stop`s here.
+    pub fn ties(&self, end: &str) -> bool {
+        let marked = |xml: &str| xml.contains(&format!("type=\"{end}\"")) || xml.contains(&format!("type='{end}'"));
+        self.children.iter().any(|c| c.name == "tie" && marked(&c.xml))
+    }
+
+    /// Makes a rest the one that stands for its whole measure.
+    pub fn whole_measure(&mut self) {
+        self.set("rest", "<rest measure=\"yes\"/>".into());
+    }
+
+    pub fn render(&self) -> String {
         let mut out = self.open.clone();
         for child in &self.children {
             out.push_str(&child.lead);

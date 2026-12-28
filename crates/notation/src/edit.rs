@@ -15,6 +15,7 @@ use crate::clip::{self, Clip};
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
+use crate::rebar;
 use crate::signs;
 use crate::signs::CLEFS;
 use crate::template::Instrument;
@@ -100,7 +101,7 @@ pub enum EditError {
     CannotAddPart,
     #[error("a score keeps at least one instrument")]
     OnlyPart,
-    #[error("the meter of a measure with notes cannot be changed")]
+    #[error("a tuplet, repeat or double bar stands where the new bar lines would go")]
     MeterNotes,
     #[error("there is no note to slur to")]
     NothingToSlur,
@@ -900,11 +901,36 @@ impl Editor {
         if !self.editable {
             return Err(EditError::Encoding);
         }
-        let text = signs::set_meter(&self.text, measure, beats, beat_type).map_err(|e| match e {
-            signs::MeterError::Notes => EditError::MeterNotes,
-            signs::MeterError::Unwritable => EditError::Unwritable,
-        })?;
-        self.replace_all(text)
+        match signs::set_meter(&self.text, measure, beats, beat_type) {
+            Ok(text) => self.replace_all(text),
+            Err(signs::MeterError::Notes) => {
+                let text = rebar::rebar(&self.text, measure, beats, beat_type).ok_or(EditError::MeterNotes)?;
+                self.grouped(|editor| {
+                    editor.replace_all(text)?;
+                    editor.sign_again(measure)
+                })
+            }
+            Err(signs::MeterError::Unwritable) => Err(EditError::Unwritable),
+        }
+    }
+
+    /// Writes the accidentals each note from measure `first` on needs where it now stands.
+    fn sign_again(&mut self, first: usize) -> Result<(), EditError> {
+        for part in 0..self.import.score.parts.len() {
+            let measures = self.import.score.parts.get(part).map_or(0, |p| p.measures.len());
+            if first >= measures {
+                continue;
+            }
+            let mut edit = self.begin(NoteRef { part, measure: first, note: 0 })?;
+            for measure in first..measures {
+                edit.reaccidental(measure, &HashMap::new())?;
+            }
+            let patches = edit.finish();
+            if !patches.is_empty() {
+                self.apply(patches)?;
+            }
+        }
+        Ok(())
     }
 
     /// Puts a dynamic (`pp` to `ff`) under the note; `None`, or the mark that is there

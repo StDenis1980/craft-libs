@@ -663,3 +663,34 @@ fn typed_eighths_are_beamed_by_the_beat_and_a_longer_note_breaks_the_beam() {
     assert!(editor.undo().unwrap());
     assert_eq!(&beams(&editor)[..4], ["begin", "continue", "continue", "end"]);
 }
+
+#[test]
+fn a_new_meter_counts_the_notes_again_and_ties_what_crosses_a_bar_line() {
+    // Per measure: (sixteenths, pitch or empty for a rest, tied on).
+    let counted = |e: &Editor| -> Vec<Vec<(u64, String, bool)>> {
+        let measures = &e.import().score.parts[0].measures;
+        measures
+            .iter()
+            .map(|m| {
+                let one = |e: &craft_notation::Event| {
+                    let pitch = e.notes.first().and_then(|n| n.pitch.map(|p| format!("{:?}{}", p.step, p.octave)));
+                    (e.duration.num() * 16 / e.duration.den(), pitch.unwrap_or_default(), e.notes.iter().any(|n| n.tie_start))
+                };
+                m.events.iter().map(one).collect()
+            })
+            .collect()
+    };
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.set_meter(0, 3, 4).unwrap();
+    let now = counted(&editor);
+    let total = |m: &Vec<(u64, String, bool)>| m.iter().map(|n| n.0).sum::<u64>();
+    assert!(now.len() == 3 && now.iter().all(|m| total(m) == 12), "{now:?}");
+    // The A that was tied over the old bar line now starts the second measure, still tied to
+    // the long note, which in turn is tied over the new bar line.
+    assert_eq!((now[1][0].1.as_str(), now[1][0].2), ("A4", true), "{now:?}");
+    let last_of_second = now[1].last().unwrap();
+    assert!(last_of_second.2 && now[2][0].1 == "A4" && !now[2][0].2, "{now:?}");
+    // One step takes it all back.
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+    assert_eq!(text(&editor), SCORE);
+}

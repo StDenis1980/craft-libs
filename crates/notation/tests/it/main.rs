@@ -171,7 +171,6 @@ fn keys_meters_dynamics_and_slurs_are_written_and_read_back() {
     let accidental = editor.import().score.parts[0].measures[0].events[0].notes[0].accidental.clone();
     assert_eq!(accidental.as_deref(), Some("natural"), "F under two sharps needs a natural");
 
-    assert!(editor.set_meter(0, 3, 4).is_err(), "a measure with notes keeps its meter");
     editor.set_meter(2, 3, 4).unwrap();
     let held = |editor: &Editor, measure: usize| editor.import().score.parts[0].measures[measure].events[0].duration;
     assert_eq!(held(&editor, 2), held(&editor, 3));

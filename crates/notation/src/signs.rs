@@ -54,7 +54,7 @@ fn opening(measure: &str) -> Option<Option<Range<usize>>> {
 
 /// Puts `element` (a `<key>` or a `<time>`) into the attributes that open a measure, in
 /// place of the ones of its kind.
-fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
+pub(crate) fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
     let mut out = measure.to_string();
     let Some(range) = opening(measure)? else {
         // A new block goes first, after any layout instruction.

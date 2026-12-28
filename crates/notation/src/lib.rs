@@ -28,6 +28,7 @@ mod measures;
 mod model;
 mod musicxml;
 mod parts;
+mod rebar;
 mod signs;
 mod template;
 mod time;
