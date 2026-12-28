@@ -176,6 +176,10 @@ pub(crate) struct Writer<'d> {
     doc: &'d Document,
     /// Numbered display equations written so far (automatic numbers are written as text).
     pub(crate) eq_number: u32,
+    /// Replies that have no range of their own in the text (made here, not read from a file that
+    /// has one), by the comment they reply to: Word writes a reply's range and reference beside
+    /// its parent's.
+    pub(crate) reply_ranges: HashMap<u32, Vec<u32>>,
     /// Media key → file name under `word/media/`.
     media_files: BTreeMap<String, String>,
     bookmarks: HashMap<String, u32>,

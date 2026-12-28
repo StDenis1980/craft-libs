@@ -192,7 +192,7 @@ impl Reader<'_> {
                 .cloned()
                 .or_else(|| e.attr("w:name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 256).map(str::to_string))
                 .map(|name| InlineObject::BookmarkEnd { name }),
-            "w:commentRangeStart" => self.comment_id(&id).map(|id| InlineObject::CommentStart { id }),
+            "w:commentRangeStart" => self.comment_id(&id).filter(|id| !self.is_reply(*id)).map(|id| InlineObject::CommentStart { id }),
             "w:permStart" => {
                 // Bounded: a hostile file can't grow the map without end.
                 if self.perms.len() >= 100_000 {
@@ -216,7 +216,7 @@ impl Reader<'_> {
             }
             "w:permEnd" => self.perms.get(&id).map(|id| InlineObject::PermEnd { id: *id }),
             "w:commentRangeEnd" => {
-                let cid = self.comment_id(&id)?;
+                let cid = self.comment_id(&id).filter(|id| !self.is_reply(*id))?;
                 self.comments_ended.insert(cid);
                 Some(InlineObject::CommentEnd { id: cid })
             }
@@ -226,6 +226,12 @@ impl Reader<'_> {
 
     pub(super) fn comment_id(&self, file_id: &str) -> Option<u32> {
         self.comment_map.get(file_id).copied()
+    }
+
+    /// Whether a comment is a reply to one in the file. Word writes a reply's range and reference
+    /// beside its parent's; the model keeps a reply without them, and the writer puts them back.
+    pub(super) fn is_reply(&self, id: u32) -> bool {
+        self.doc.comments.get(&id).and_then(|c| c.parent).is_some_and(|p| p != id && self.doc.comments.contains_key(&p))
     }
 
     fn read_para(&mut self, sc: &mut StoryCtx, e: &El, rels: &Rels, depth: usize) -> Paragraph {

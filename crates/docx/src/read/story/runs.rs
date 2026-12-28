@@ -332,7 +332,7 @@ impl Reader<'_> {
                 self.emit_obj(sc, pb, InlineObject::note_separator(k.name == "w:continuationSeparator"), props);
             }
             "w:commentReference" => {
-                if let Some(cid) = k.attr("w:id").and_then(|i| self.comment_id(i))
+                if let Some(cid) = k.attr("w:id").and_then(|i| self.comment_id(i)).filter(|id| !self.is_reply(*id))
                     && !self.comments_ended.contains(&cid)
                 {
                     self.comments_ended.insert(cid);
