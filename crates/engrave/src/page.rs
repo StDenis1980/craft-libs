@@ -232,13 +232,13 @@ fn clear(drawn: &[Item], x: f32, mut y: f32, width: f32, rise: f32, drop: f32, u
 
 /// The baseline for a mark that runs under a staff from `x` for `width`, reaching `rise`
 /// above it: `y`, or lower when a sign between the staff's top and `floor` hangs further
-/// down. Lines do not count: a mark that runs across measures passes their barlines.
+/// down, or words and syllables stand there. Lines do not count: a mark that runs across measures passes their barlines.
 fn under(drawn: &[Item], x: f32, y: f32, width: f32, rise: f32, (top, floor): (f32, f32)) -> f32 {
     /// Further than this, the mark would read as another staff's.
     const FAR: f32 = 9.0;
     let lowest = drawn
         .iter()
-        .filter(|i| matches!(i, Item::Glyph { .. }))
+        .filter(|i| matches!(i, Item::Glyph { .. } | Item::Text { .. }))
         .map(covers)
         .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && b.1 < floor)
         .fold(y - rise - 0.2, |low, b| low.max(b.3));

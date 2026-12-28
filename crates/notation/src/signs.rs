@@ -251,3 +251,73 @@ fn without_loudness(direction: &str) -> String {
     }
     out
 }
+
+/// Starts or ends a repeat at the measure `index` of every part, or takes it away if the first
+/// part has it there.
+pub(crate) fn toggle_repeat(text: &str, index: usize, forward: bool) -> Option<String> {
+    let parts = measure_ranges(text)?;
+    let (location, direction, style) = if forward { ("left", "forward", "heavy-light") } else { ("right", "backward", "light-heavy") };
+    let repeat = |measure: &str| {
+        let found = children(measure)?.into_iter().filter(|c| c.0 == "barline").find_map(|(_, range)| {
+            let bar = measure.get(range.clone())?;
+            children(bar)?.iter().any(|c| c.0 == "repeat").then_some(range)
+        });
+        // The one drawn on this side: its direction says which.
+        Some(found.filter(|r| measure.get(r.clone()).is_some_and(|b| b.contains(direction))))
+    };
+    let there = repeat(text.get(parts.first()?.get(index)?.clone())?)?.is_some();
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let mut measure = text.get(range.clone())?.to_string();
+        let bar = children(&measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+            let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+            tag.contains(location) || (!forward && !tag.contains("location="))
+        });
+        match (bar, there) {
+            (Some(bar), true) => {
+                let new = without(measure.get(bar.clone())?, &["repeat", "bar-style"])?;
+                // A barline with nothing left to say is not written.
+                let empty = children(&new)?.is_empty();
+                measure.replace_range(bar, if empty { "" } else { &new });
+            }
+            (None, true) => {}
+            (Some(bar), false) => {
+                let mut new = without(measure.get(bar.clone())?, &["repeat", "bar-style"])?;
+                if new.ends_with("/>") {
+                    new.truncate(new.len() - 2);
+                    new.push_str("></barline>");
+                }
+                // The style comes first and the repeat last.
+                let open = new.find('>')? + 1;
+                new.insert_str(open, &format!("<bar-style>{style}</bar-style>"));
+                let close = new.rfind("</barline>")?;
+                new.insert_str(close, &format!("<repeat direction=\"{direction}\"/>"));
+                measure.replace_range(bar, &new);
+            }
+            (None, false) => {
+                let new = format!("<barline location=\"{location}\"><bar-style>{style}</bar-style><repeat direction=\"{direction}\"/></barline>");
+                if forward {
+                    // Before the music, after the layout instructions.
+                    let first = children(&measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+                    let at = first.or_else(|| measure.rfind("</measure>"))?;
+                    measure.insert_str(at, &format!("{new}\n      "));
+                } else {
+                    let at = measure.rfind("</measure>")?;
+                    measure.insert_str(at, &format!("  {new}\n    "));
+                }
+            }
+        }
+        out.replace_range(range.clone(), &measure);
+    }
+    Some(out)
+}
+
+/// The element `xml` without its children of these names.
+fn without(xml: &str, names: &[&str]) -> Option<String> {
+    let mut out = xml.to_string();
+    for (_, range) in children(xml)?.into_iter().rev().filter(|c| names.contains(&c.0.as_str())) {
+        out.replace_range(range, "");
+    }
+    Some(out)
+}

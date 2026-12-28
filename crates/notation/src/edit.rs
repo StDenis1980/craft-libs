@@ -771,6 +771,55 @@ impl Editor {
         self.apply(edits)
     }
 
+    /// Starts (`forward`) or ends a repeat at the measure, in every part, or takes it away.
+    pub fn toggle_repeat(&mut self, measure: usize, forward: bool) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = signs::toggle_repeat(&self.text, measure, forward).ok_or(EditError::NoNote)?;
+        self.replace_all(text)
+    }
+
+    /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
+    /// a note where such a hairpin starts, takes it away.
+    pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NoNote)?;
+        let chosen = edit.slot(at)?;
+        let start = line.get(here).ok_or(EditError::NoNote)?;
+        let from = edit.note(start.measure, start.index)?.range.start;
+        let before = self.text.get(..from).ok_or(EditError::NoNote)?.trim_end();
+        let standing = before.strip_suffix("</direction>").and_then(|b| {
+            let open = b.rfind("<direction>").into_iter().chain(b.rfind("<direction ")).max()?;
+            let found = b.get(open..)?;
+            (found.contains("<wedge") && !found.contains("</direction>")).then_some(open..before.len())
+        });
+        if let Some(range) = standing {
+            // Its end is the next direction that stops a wedge.
+            let rest = self.text.get(from..).ok_or(EditError::NoNote)?;
+            let stop = rest.find("<wedge type=\"stop\"").and_then(|i| {
+                let lead = rest.get(..i)?;
+                let open = lead.rfind("<direction>").into_iter().chain(lead.rfind("<direction ")).max()?;
+                let close = i + rest.get(i..)?.find("</direction>")? + "</direction>".len();
+                Some(from + open..from + close)
+            });
+            let mut patches = vec![(range, String::new())];
+            patches.extend(stop.map(|r| (r, String::new())));
+            return self.apply(patches);
+        }
+        let next = line.iter().skip(here + 1).find(|n| !n.rest).ok_or(EditError::NothingToSlur)?;
+        let until = edit.note(next.measure, next.index)?.range.end;
+        let direction = |kind: &str| {
+            format!(
+                "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><staff>{}</staff></direction>",
+                chosen.staff
+            )
+        };
+        let kind = if crescendo { "crescendo" } else { "diminuendo" };
+        self.apply(vec![(from..from, format!("{}\n      ", direction(kind))), (until..until, format!("\n      {}", direction("stop")))])
+    }
+
     /// Puts a syllable of the first verse under the note; empty text takes it away. A
     /// syllable typed with a hyphen at its end goes on in the next note's.
     pub fn set_lyric(&mut self, at: NoteRef, text: &str) -> Result<(), EditError> {

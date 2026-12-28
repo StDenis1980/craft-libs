@@ -426,3 +426,22 @@ fn a_mark_is_put_on_a_note_and_taken_off_again() {
     assert!(marks(&editor).is_empty(), "{:?}", marks(&editor));
     assert_eq!(editor.save().unwrap().len(), plain.len(), "nothing is left behind");
 }
+
+#[test]
+fn repeats_and_hairpins_go_on_and_come_off() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let measure = |e: &Editor, m: usize| e.import().score.parts[0].measures[m].clone();
+    for forward in [true, false] {
+        editor.toggle_repeat(0, forward).unwrap();
+    }
+    assert_eq!(measure(&editor, 0).barlines.iter().filter(|b| b.repeat.is_some()).count(), 2);
+    for forward in [true, false] {
+        editor.toggle_repeat(0, forward).unwrap();
+    }
+    assert!(measure(&editor, 0).barlines.is_empty());
+    let marks = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.directions.len()).sum::<usize>();
+    editor.toggle_hairpin(at(0, 0), true).unwrap();
+    assert_eq!(marks(&editor), 2, "a start and a stop");
+    editor.toggle_hairpin(at(0, 0), true).unwrap();
+    assert_eq!(marks(&editor), 0);
+}
