@@ -16,6 +16,7 @@ use crate::parts;
 use crate::signs;
 use crate::signs::CLEFS;
 use crate::template::Instrument;
+use crate::transpose;
 use crate::words;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
@@ -118,6 +119,8 @@ pub enum EditError {
     OnlyMeasure,
     #[error("a pickup is made of an empty first measure, shorter than the meter")]
     Pickup,
+    #[error("the score cannot be moved by that much")]
+    Transpose,
     #[error("a measure with a repeat or an ending cannot be removed")]
     RepeatMeasure,
 }
@@ -716,6 +719,18 @@ impl Editor {
         }
         let text = signs::set_heading(&self.text, composer, old, new).ok_or(EditError::Unwritable)?;
         self.replace_all(text)
+    }
+
+    /// Moves every note, key and chord symbol of the score by `semitones`, as one step.
+    pub fn transpose(&mut self, semitones: i8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if semitones == 0 {
+            return Ok(());
+        }
+        let text = Some(semitones).filter(|n| (-24..=24).contains(n)).and_then(|n| transpose::transpose(&self.text, n));
+        self.replace_all(text.ok_or(EditError::Transpose)?)
     }
 
     /// Puts an empty measure before the measure `index` of every part.

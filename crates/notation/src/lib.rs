@@ -31,6 +31,7 @@ mod parts;
 mod signs;
 mod template;
 mod time;
+mod transpose;
 mod words;
 mod xml;
 

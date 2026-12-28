@@ -531,3 +531,26 @@ fn title_composer_clef_and_pickup_can_be_changed_after_the_score_is_made() {
     editor.set_pickup(0).unwrap();
     assert_eq!(editor.import().score.parts[0].measures[0].number, "1");
 }
+
+#[test]
+fn a_transposed_score_keeps_its_spelling_and_comes_back() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let pitches = |e: &Editor| {
+        let measures = &e.import().score.parts[0].measures;
+        measures.iter().flat_map(|m| &m.events).flat_map(|e| &e.notes).filter_map(|n| n.pitch).collect::<Vec<_>>()
+    };
+    let before = pitches(&editor);
+    // G major up a tone is A major: the F♯ implied there becomes a G♯, the written F♮ a G♮.
+    editor.transpose(2).unwrap();
+    let after = pitches(&editor);
+    assert!(after.iter().zip(&before).all(|(a, b)| midi(a) == midi(b) + 2.0));
+    assert_eq!(after[0].step, craft_notation::Step::G);
+    editor.transpose(-2).unwrap();
+    assert_eq!(pitches(&editor), before);
+}
+
+fn midi(p: &craft_notation::Pitch) -> f32 {
+    use craft_notation::Step::{A, B, C, D, E, F, G};
+    let natural = [(C, 0.0), (D, 2.0), (E, 4.0), (F, 5.0), (G, 7.0), (A, 9.0), (B, 11.0)];
+    f32::from(p.octave) * 12.0 + natural.iter().find(|n| n.0 == p.step).map_or(0.0, |n| n.1) + p.alter
+}
