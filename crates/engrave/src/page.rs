@@ -44,13 +44,24 @@ struct Mark {
     bottom: f32,
 }
 
+/// A slur that has started and not yet stopped.
+struct Slur {
+    from: Open,
+    /// The marks it has to pass so far.
+    marks: Vec<Mark>,
+    /// Where it would start if it went over the notes.
+    crown: Point,
+    /// A note under it has its stem down, so it goes over them all.
+    over: bool,
+}
+
 /// Carried from measure to measure.
 #[derive(Default)]
 struct Carry {
     states: Vec<State>,
     ties: HashMap<(usize, u8, i32), Open>,
-    /// Open slurs, each with the marks it has to pass so far.
-    slurs: HashMap<(usize, String, u8), (Open, Vec<Mark>)>,
+    /// Open slurs by part, voice and number.
+    slurs: HashMap<(usize, String, u8), Slur>,
     /// Open slides by part and number: a slide may end on the other staff.
     slides: HashMap<(usize, u8), Open>,
     /// Open wavy lines of trills by part and number.
@@ -590,24 +601,31 @@ impl Layout<'_> {
             }
             let mark = a.marks.map(|(top, bottom)| Mark { x: a.outer.x, system: slot.system, top, bottom });
             let same_voice = |key: &(usize, String, u8)| key.0 == part && key.1 == a.event.voice;
-            if let Some(mark) = mark {
-                carry.slurs.iter_mut().filter(|(key, _)| same_voice(key)).for_each(|(_, (_, marks))| marks.push(mark));
-            }
+            carry.slurs.iter_mut().filter(|(key, _)| same_voice(key)).for_each(|(_, open)| {
+                open.marks.extend(mark);
+                open.over |= !a.outer.stem_up;
+            });
             for slur in &a.event.slurs {
                 let key = (part, a.event.voice.clone(), slur.number);
                 if slur.kind == "start" {
-                    carry.slurs.insert(key, (Open { point: a.outer, system: slot.system }, mark.into_iter().collect()));
+                    let from = Open { point: a.outer, system: slot.system };
+                    let marks = mark.into_iter().collect();
+                    carry.slurs.insert(key, Slur { from, marks, crown: a.crown, over: !a.outer.stem_up });
                 } else if slur.kind == "stop"
-                    && let Some((from, marks)) = carry.slurs.remove(&key)
+                    && let Some(Slur { mut from, marks, crown, over }) = carry.slurs.remove(&key)
                 {
+                    let mut to = a.outer;
+                    if over {
+                        (from.point, to) = (crown, a.crown);
+                    }
                     if from.system == slot.system {
-                        sheet.items.push(slur_past(from.point, a.outer, &marks));
+                        sheet.items.push(slur_past(from.point, to, &marks));
                     } else {
                         // Each half runs level with its note, past the marks of its own line.
                         let of = |system: usize| marks.iter().copied().filter(|m| m.system == system).collect::<Vec<_>>();
                         let open = |x: f32, at: Point| Point { x, ..at };
                         sheet.earlier.push(slur_past(from.point, open(bounds.1, from.point), &of(from.system)));
-                        sheet.items.push(slur_past(open(bounds.0, a.outer), a.outer, &of(slot.system)));
+                        sheet.items.push(slur_past(open(bounds.0, to), to, &of(slot.system)));
                     }
                 }
             }
@@ -684,6 +702,7 @@ impl Layout<'_> {
             a.points.iter_mut().for_each(|(_, p)| fit(&mut p.x, &mut p.y));
             a.heads.iter_mut().for_each(|h| fit(&mut h.1, &mut h.2));
             fit(&mut a.outer.x, &mut a.outer.y);
+            fit(&mut a.crown.x, &mut a.crown.y);
             fit(&mut 0.0, &mut a.over);
             if let Some((top, bottom)) = &mut a.marks {
                 fit(&mut 0.0, top);
@@ -897,6 +916,10 @@ fn arpeggio(chord: &Anchored, out: &mut Vec<Item>) {
 }
 
 fn dynamic(name: &str, x: f32, y: f32, scale: f32, out: &mut Vec<Item>) {
+    if let Some(code) = glyph::dynamic_sign(name) {
+        out.push(Item::Glyph { x, y, code, scale });
+        return;
+    }
     match glyph::dynamic(name) {
         Some(codes) => {
             for (i, code) in codes.into_iter().take(6).enumerate() {
@@ -1286,19 +1309,25 @@ fn printed_once(footer: &[String]) -> bool {
 }
 
 /// The room the foot lines take from the music of a page that carries them.
-fn foot_room(score: &Score) -> f32 {
-    score.footer.len() as f32 * 1.35 * lettering(score, |t| t.footer, 1.2)
+fn foot_room(score: &Score, options: &Options) -> f32 {
+    score.footer.len() as f32 * 1.35 * foot_size(score, options)
+}
+
+/// The size of the foot lines: the file's, smaller where a line would run off the page.
+fn foot_size(score: &Score, options: &Options) -> f32 {
+    let longest = score.footer.iter().map(|line| line.chars().count()).max().unwrap_or(0).max(1);
+    lettering(score, |t| t.footer, 1.2).min((options.width - 2.0 * options.margin) / (0.5 * longest as f32))
 }
 
 /// The baseline of the lowest foot line; it lies in the foot margin.
 fn foot_line(score: &Score, options: &Options) -> f32 {
-    let size = lettering(score, |t| t.footer, 1.2);
+    let size = foot_size(score, options);
     (options.height - options.margin + 1.7 * size).min(options.height - 0.5 * size)
 }
 
 /// The foot lines of a page, and its number after the first.
 fn page_marks(score: &Score, options: &Options, number: usize, last: bool, out: &mut Vec<Item>) {
-    let size = lettering(score, |t| t.footer, 1.2);
+    let size = foot_size(score, options);
     let foot = foot_line(score, options);
     let lines = if last || !printed_once(&score.footer) { score.footer.as_slice() } else { &[] };
     for (i, line) in lines.iter().rev().enumerate() {
@@ -1374,7 +1403,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let mut title = Sheet::default();
     let first = options.margin + titles(score, options, &mut title.items);
     let once = printed_once(&score.footer);
-    let bottom = options.height - options.margin - if once { 0.0 } else { foot_room(score) };
+    let bottom = options.height - options.margin - if once { 0.0 } else { foot_room(score, options) };
     // Which systems share a page, and where each sits on it.
     let advance = layout.advance();
     let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m.first().copied().unwrap_or(0))).collect();
@@ -1419,7 +1448,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     // A notice printed once needs its room on the last page only: the last system moves on
     // where it would run into it.
     if once && let Some(page) = filled.last_mut() {
-        let notice = foot_line(score, options) - foot_room(score);
+        let notice = foot_line(score, options) - foot_room(score, options);
         let crowded = page.last().is_some_and(|&(n, top)| top + depth(n) + usual > notice);
         if crowded
             && page.len() > 1

@@ -135,6 +135,8 @@ pub struct Anchored<'a> {
     pub outer: Point,
     /// The height of a mark over the note.
     pub over: f32,
+    /// Where a slur that goes over the notes ends here, whichever way the stem points.
+    pub crown: Point,
     /// How high and how low the note's articulations and fermatas reach, if it has any.
     pub marks: Option<(f32, f32)>,
 }
@@ -382,7 +384,11 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
     let mut step = 0.0;
     // The bracket and number of a tuplet run where the first mark over a note would go.
     let tuplet = if p.event.tuplet.is_some() { 1.7 } else { 0.0 };
-    for name in &p.event.articulations {
+    for (nth, name) in p.event.articulations.iter().enumerate() {
+        // Exporters may write the same mark twice.
+        if p.event.articulations.iter().take(nth).any(|earlier| earlier == name) {
+            continue;
+        }
         // A tremolo crosses the stem, or stands over a note that has none.
         if name.starts_with("tremolo-") {
             let Some(code) = glyph::articulation(name, above) else { continue };
@@ -619,6 +625,15 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric: (f32, f32), out: &mut Vec<Item>, 
             heads: drawn,
             outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up },
             over: over(p, staff.top, ends.get(&i).copied()),
+            crown: Point {
+                x: p.x + HEAD / 2.0,
+                y: if p.up && p.has_stem() {
+                    ends.get(&i).copied().unwrap_or_else(|| p.stem_end(staff.top)) - 0.5
+                } else {
+                    y_of(staff.top, p.high()) - 0.8
+                },
+                stem_up: false,
+            },
             marks,
         });
     }

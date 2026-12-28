@@ -509,3 +509,30 @@ fn a_slur_broken_over_two_lines_goes_over_the_fermatas_of_both() {
         assert!(at < y - 1.1, "slur at {at}, fermata {y}");
     }
 }
+
+#[test]
+fn a_slur_over_notes_with_stems_both_ways_goes_above_them() {
+    // A stem up under the middle line, then a stem down above it.
+    let slurred = |octave: &str, kind: &str| {
+        note("", "A", 512, "half")
+            .replace("<octave>4", octave)
+            .replace("</note>", &format!(r#"<notations><slur type="{kind}" number="1"/></notations></note>"#))
+    };
+    let pages = pages_of(&(slurred("<octave>4", "start") + &slurred("<octave>5", "stop")), 1);
+    let height = pages[0].items.iter().find_map(|i| if let Item::Curve { height, .. } = i { Some(*height) } else { None });
+    assert!(height.unwrap() < 0.0, "the slur bows downwards: {height:?}");
+}
+
+#[test]
+fn a_long_foot_line_is_made_to_fit_the_page() {
+    let options = Options::default();
+    let mut long = score(&note("", "C", 1024, "whole"), 1);
+    long.footer = vec!["All rights reserved. ".repeat(12)];
+    let pages = engrave(&long, &options).unwrap();
+    let (size, text) = pages[0]
+        .items
+        .iter()
+        .find_map(|i| if let Item::Text { size, text, .. } = i { (text.len() > 100).then_some((*size, text)) } else { None })
+        .unwrap();
+    assert!(size * 0.45 * (text.len() as f32) < options.width, "size {size}");
+}

@@ -543,6 +543,8 @@ fn composer(root: &El) -> String {
 }
 
 const MAX_CREDIT_LINES: usize = 6;
+/// A publisher's notice for several rights holders runs to about ten lines.
+const MAX_NOTICE_LINES: usize = 12;
 
 /// The centred credits of the first page other than the title, split into the lines that go
 /// under the title and those that go to the foot of the page.
@@ -568,7 +570,7 @@ fn credits(root: &El, title: &str) -> (Vec<String>, Vec<String>) {
     }
     footer.retain(|l| !l.is_empty());
     subtitles.truncate(MAX_CREDIT_LINES);
-    footer.truncate(MAX_CREDIT_LINES);
+    footer.truncate(MAX_NOTICE_LINES);
     (subtitles, footer)
 }
 
