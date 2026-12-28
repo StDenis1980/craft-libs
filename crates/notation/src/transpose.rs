@@ -11,7 +11,7 @@ const NATURAL: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
 /// An interval: how many steps of the staff, how many semitones, and how far the keys move
 /// round the circle of fifths.
 #[derive(Clone, Copy)]
-struct Interval {
+pub(crate) struct Interval {
     steps: i32,
     semitones: i32,
     fifths: i32,
@@ -20,7 +20,7 @@ struct Interval {
 impl Interval {
     /// The spelling of `semitones` that keeps keys running from `low` to `high` fifths
     /// writable, with as few signs as can be.
-    fn new(semitones: i32, low: i32, high: i32) -> Option<Self> {
+    pub(crate) fn new(semitones: i32, low: i32, high: i32) -> Option<Self> {
         let near = (7 * semitones).rem_euclid(12);
         let fifths = [near, near - 12]
             .into_iter()
@@ -57,7 +57,7 @@ fn read<T: std::str::FromStr>(xml: &str, tag: &str) -> Option<T> {
 }
 
 /// Every element `<tag …>…</tag>` of `xml` put through `change`.
-fn each(xml: &str, tag: &str, change: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn each(xml: &str, tag: &str, change: impl Fn(&str) -> Option<String>) -> Option<String> {
     let (plain, attributed, close) = (format!("<{tag}>"), format!("<{tag} "), format!("</{tag}>"));
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
@@ -83,7 +83,7 @@ fn sign(alter: i32) -> &'static str {
 }
 
 /// `<root>` or `<bass>` of a chord symbol moved by the interval.
-fn chord_note(element: &str, name: &str, by: Interval) -> Option<String> {
+pub(crate) fn chord_note(element: &str, name: &str, by: Interval) -> Option<String> {
     let step = element.get(content(element, &format!("{name}-step"))?)?.trim().chars().next()?;
     let alter_tag = format!("{name}-alter");
     let (step, alter, _) = by.pitch(step, read(element, &alter_tag).unwrap_or(0), 4)?;
@@ -91,7 +91,7 @@ fn chord_note(element: &str, name: &str, by: Interval) -> Option<String> {
     Some(format!("<{name}><{name}-step>{step}</{name}-step>{alter}</{name}>"))
 }
 
-fn note(element: &str, by: Interval) -> Option<String> {
+pub(crate) fn note(element: &str, by: Interval) -> Option<String> {
     // A fret and string say one pitch only.
     if element.contains("<fret>") {
         return None;

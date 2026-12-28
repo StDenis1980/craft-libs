@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use craft_xml::Options;
 
+use crate::arrange;
 use crate::clip::{self, Clip};
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
@@ -151,6 +152,12 @@ pub enum EditError {
     LineThere,
     #[error("a repeat already ends this measure")]
     RepeatBar,
+    #[error("measure {0} has a second voice or staff: the parts cannot be rearranged there")]
+    ArrangeVoices(usize),
+    #[error("the parts have different rhythms in measure {0}")]
+    ArrangeRhythm(usize),
+    #[error("choose instruments with one staff each")]
+    ArrangeParts,
 }
 
 pub struct Editor {
@@ -1113,6 +1120,77 @@ impl Editor {
             clip::PasteError::Unwritable => EditError::Unwritable,
         })?;
         self.replace_all(text)
+    }
+
+    /// Writes the chords of the measures `first` to `last` of the part `from` out over the
+    /// parts `to`, top note to the first of them: each gets one note of every chord (the
+    /// lowest, when there are fewer notes than parts), at the pitch it sounds, in place of
+    /// what those measures held. One change.
+    pub fn spread_chords(&mut self, from: usize, to: &[usize], first: usize, last: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        self.single_staves(to.iter().chain([&from]))?;
+        let text = arrange::spread(&self.text, from, to, first, last)?;
+        self.rearranged(text, to, first, last)
+    }
+
+    /// Puts what the parts `from` play in the measures `first` to `last` into chords of the part
+    /// `into`, at the pitches they sound. The parts that play in a measure must have the same
+    /// rhythm there. One change.
+    pub fn combine_parts(&mut self, from: &[usize], into: usize, first: usize, last: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        self.single_staves(from.iter().chain([&into]))?;
+        let text = arrange::combine(&self.text, from, into, first, last)?;
+        self.rearranged(text, &[into], first, last)
+    }
+
+    fn single_staves<'p>(&self, parts: impl Iterator<Item = &'p usize>) -> Result<(), EditError> {
+        let mut any = false;
+        for part in parts {
+            let found = self.import.score.parts.get(*part).ok_or(EditError::NoNote)?;
+            if found.staves != 1 {
+                return Err(EditError::ArrangeParts);
+            }
+            any = true;
+        }
+        any.then_some(()).ok_or(EditError::ArrangeParts)
+    }
+
+    /// Takes the rearranged text, giving every note that lost the accidental it read by, its
+    /// own.
+    fn rearranged(&mut self, text: String, parts: &[usize], first: usize, last: usize) -> Result<(), EditError> {
+        let score = import_musicxml(text.as_bytes())?.score;
+        let ranges = measures::measure_ranges(&text).ok_or(EditError::Unwritable)?;
+        let mut out = text.clone();
+        // From the end of the text back, so that the places before stay where they are.
+        let mut parts = parts.to_vec();
+        parts.sort_unstable();
+        parts.dedup();
+        for part in parts.into_iter().rev() {
+            let found = score.parts.get(part).ok_or(EditError::NoNote)?;
+            for index in (first..=last).rev() {
+                let measure = found.measures.get(index).ok_or(EditError::NoNote)?;
+                let notes = slots(measure);
+                let pitches: HashMap<usize, Pitch> = notes.iter().filter_map(|n| n.pitch.map(|p| (n.index, p))).collect();
+                let missing: HashMap<usize, &str> = notes
+                    .iter()
+                    .filter(|n| n.accidental.is_none() && !n.tie_stop)
+                    .filter_map(|n| n.pitch.map(|p| (n, p)))
+                    .filter(|(n, p)| (p.alter - context(found, index, &notes, &pitches, n, *p)).abs() > f32::EPSILON)
+                    .filter_map(|(n, p)| accidental_name(p.alter).map(|name| (n.index, name)))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let range = ranges.get(part).and_then(|m| m.get(index)).ok_or(EditError::Unwritable)?;
+                let written = text.get(range.clone()).ok_or(EditError::Unwritable)?;
+                out.replace_range(range.clone(), &arrange::sign_notes(written, &missing).ok_or(EditError::Unwritable)?);
+            }
+        }
+        self.replace_all(out)
     }
 
     /// Starts (`forward`) or ends a repeat at the measure, in every part, or takes it away.

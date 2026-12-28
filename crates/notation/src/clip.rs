@@ -17,6 +17,13 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Music put together here: for each measure its elements, the duration units in a
+    /// quarter note and the time signature they are written in.
+    pub(crate) fn made(measures: Vec<(Vec<String>, u64, (u64, u64))>) -> Self {
+        let measures = measures.into_iter().map(|(elements, divisions, meter)| Bar { elements, divisions, meter }).collect();
+        Self { measures, staves: 1 }
+    }
+
     /// How many measures it fills.
     pub fn measures(&self) -> usize {
         self.measures.len()
@@ -33,7 +40,7 @@ struct Bar {
 }
 
 /// The divisions and time signature in force at the measure `index` of a part.
-fn in_force(text: &str, measures: &[Range<usize>], index: usize) -> Option<(u64, (u64, u64))> {
+pub(crate) fn in_force(text: &str, measures: &[Range<usize>], index: usize) -> Option<(u64, (u64, u64))> {
     let (mut divisions, mut meter) = (1, (4, 4));
     for range in measures.get(..=index)? {
         let measure = text.get(range.clone())?;
@@ -80,7 +87,7 @@ fn untag(xml: &mut String, name: &str, kind: &str) {
 }
 
 /// Drops the ends of ties, slurs and hairpins whose other end is not among the elements.
-fn close(elements: &mut [String], leading: bool, trailing: bool) {
+pub(crate) fn close(elements: &mut [String], leading: bool, trailing: bool) {
     for (name, begin, end) in [("tie", "start", "stop"), ("tied", "start", "stop"), ("slur", "start", "stop")] {
         let has = |e: &String, kind| typed(e, name, kind);
         let firsts: Vec<bool> = (0..elements.len()).map(|i| elements.iter().take(i).any(|e| has(e, begin))).collect();

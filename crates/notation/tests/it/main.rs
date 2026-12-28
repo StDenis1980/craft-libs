@@ -551,3 +551,54 @@ fn rehearsal_letters_are_placed_evenly_or_after_double_bars() {
     assert!(editor.undo().unwrap());
     assert_eq!(marks(&editor)[3], "A", "one change to take back");
 }
+
+#[test]
+fn chords_spread_over_instruments_keep_their_sound_and_gather_again() {
+    let note = |chord: &str, step: &str, alter: &str, extra: &str| {
+        format!(
+            "<note>{chord}<pitch><step>{step}</step>{alter}<octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type>{extra}</note>"
+        )
+    };
+    let chords = format!(
+        "{}{}{}{}",
+        note("", "C", "", r#"<notations><slur type="start"/></notations><lyric><text>la</text></lyric>"#),
+        note("<chord/>", "E", "", ""),
+        note("", "D", "", r#"<notations><slur type="stop"/></notations>"#),
+        note("<chord/>", "F", "<alter>1</alter>", "<accidental>sharp</accidental>"),
+    );
+    let part = |id: &str, attributes: &str, music: &str| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions>{attributes}<time><beats>4</beats><beat-type>4</beat-type></time></attributes>{music}</measure></part>"#
+        )
+    };
+    let rest = "<note><rest/><duration>4</duration><voice>1</voice></note>";
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part><score-part id="P2"><part-name>Clarinet</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", "<key><fifths>0</fifths></key>", &chords),
+        part("P2", "<key><fifths>2</fifths></key><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>", rest),
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let pitches = |editor: &Editor, part: usize| {
+        let measure = &editor.import().score.parts[part].measures[0];
+        measure.events.iter().map(|e| e.notes.iter().filter_map(|n| n.pitch).map(|p| p.midi()).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    editor.spread_chords(0, &[0, 1], 0, 0).unwrap();
+    // E and F♯ to the flute; C and D to the clarinet, which reads them a tone higher.
+    assert_eq!(pitches(&editor, 0), [vec![64], vec![66]]);
+    assert_eq!(pitches(&editor, 1), [vec![62], vec![64]]);
+    let clarinet = &editor.import().score.parts[1].measures[0];
+    assert_eq!(clarinet.events[0].slurs.len(), 1);
+    let flute = &editor.import().score.parts[0].measures[0];
+    assert_eq!((flute.events[0].lyrics.len(), flute.events[0].slurs.len()), (1, 1), "the first note's marks stay");
+
+    editor.combine_parts(&[0, 1], 0, 0, 0).unwrap();
+    assert_eq!(pitches(&editor, 0), [vec![64, 60], vec![66, 62]]);
+    assert!(editor.undo().unwrap() && editor.undo().unwrap(), "one step each");
+
+    editor.spread_chords(0, &[1], 0, 0).unwrap();
+    let uneven = Editor::open(editor.save().unwrap()).unwrap();
+    let mut uneven = uneven;
+    let at = NoteRef { part: 1, measure: 0, note: 0 };
+    uneven.set_length(at, craft_notation::NoteValue::Quarter, 0).unwrap();
+    assert!(matches!(uneven.combine_parts(&[0, 1], 0, 0, 0), Err(craft_notation::EditError::ArrangeRhythm(1))));
+}

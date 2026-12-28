@@ -83,7 +83,7 @@ pub(crate) fn set_attribute(measure: &str, name: &str, element: &str) -> Option<
 }
 
 /// How far a part is written from how it sounds, in fifths, at measure `index`.
-fn transposed(text: &str, measures: &[Range<usize>], index: usize) -> i64 {
+pub(crate) fn transposed(text: &str, measures: &[Range<usize>], index: usize) -> i64 {
     let upto = measures.iter().take(index + 1).rev();
     let found = upto.filter_map(|r| text.get(r.clone())).find_map(|m| value(m, "transpose"));
     found.map_or(0, |t| 7 * number(t, "chromatic").unwrap_or(0) - 12 * number(t, "diatonic").unwrap_or(0))
