@@ -19,7 +19,7 @@ use crate::template::Instrument;
 use crate::transpose;
 use crate::words;
 use crate::xml::{self, NoteXml};
-use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
+use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Score, Step, Time, import_musicxml};
 
 /// Edits that can be taken back: a page of notes is hundreds of them.
 const HISTORY: usize = 1000;
@@ -749,6 +749,35 @@ impl Editor {
         }
         let text = Some(semitones).filter(|n| (-24..=24).contains(n)).and_then(|n| transpose::transpose(&self.text, n, part));
         self.replace_all(text.ok_or(EditError::Transpose)?)
+    }
+
+    /// The score as it sounds: the parts of transposing instruments moved to concert pitch,
+    /// keys and chord symbols with them. The score being edited stays as written. `None` if
+    /// no part transposes, or one cannot be moved.
+    pub fn concert(&self) -> Option<Score> {
+        let moves: Vec<(usize, i8)> = self
+            .import
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, part)| {
+                let changes = part.measures.iter().flat_map(|m| m.changes.iter());
+                let semitones = changes.filter_map(|c| match c.kind {
+                    ChangeKind::Transpose { chromatic, octave, .. } => octave.checked_mul(12)?.checked_add(chromatic),
+                    _ => None,
+                });
+                semitones.take(1).find(|&n| n != 0).map(|n| (index, n))
+            })
+            .collect();
+        if moves.is_empty() {
+            return None;
+        }
+        let mut text = self.text.clone();
+        for (part, semitones) in moves {
+            text = transpose::transpose(&text, semitones, Some(part))?;
+        }
+        import_musicxml(text.as_bytes()).ok().map(|i| i.score)
     }
 
     /// Puts an empty measure before the measure `index` of every part.

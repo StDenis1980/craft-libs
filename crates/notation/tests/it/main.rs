@@ -428,3 +428,22 @@ fn a_second_voice_is_added_written_in_and_taken_away() {
     assert!(events(&editor).iter().all(|e| e.notes.len() == 1));
     assert!(editor.toggle_voice(second).is_err());
 }
+
+#[test]
+fn concert_pitch_moves_only_the_transposing_parts_and_leaves_the_score() {
+    let part = |id: &str, extra: &str| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions>{extra}</attributes><note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note></measure></part>"#
+        )
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>Clarinet</part-name></score-part><score-part id="P2"><part-name>Flute</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", "<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>"),
+        part("P2", "")
+    );
+    let editor = Editor::open(xml.into_bytes()).unwrap();
+    let step = |score: &craft_notation::Score, part: usize| score.parts[part].measures[0].events[0].notes[0].pitch.unwrap().step;
+    let sounding = editor.concert().unwrap();
+    assert_eq!((step(&sounding, 0), step(&sounding, 1)), (Step::C, Step::D));
+    assert_eq!(step(&editor.import().score, 0), Step::D);
+}
