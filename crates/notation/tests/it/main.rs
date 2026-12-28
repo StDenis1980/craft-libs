@@ -341,3 +341,24 @@ fn a_parts_long_rest_is_one_measure_up_to_the_next_thing_to_see() {
     let counts: Vec<u32> = score.single_part(0).unwrap().parts[0].measures.iter().map(|m| m.rest_count.max(1)).collect();
     assert_eq!(counts, [2, 2, 1, 1]);
 }
+
+#[test]
+fn a_system_break_is_put_and_taken_away() {
+    let measure = |n: u8, extra: &str| format!(r#"<measure number="{n}">{extra}<note><rest measure="yes"/><duration>4</duration></note></measure>"#);
+    let part = |id: &str, print: &str| format!(r#"<part id="{id}">{}{}</part>"#, measure(1, ""), measure(2, print));
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", ""),
+        part("P2", r#"<print new-system="yes"/>"#)
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let broken = |editor: &Editor| editor.import().score.parts.iter().any(|p| p.measures[1].new_system);
+    assert!(broken(&editor));
+    editor.toggle_break(1, false).unwrap();
+    assert!(!broken(&editor));
+    editor.toggle_break(1, false).unwrap();
+    assert!(broken(&editor));
+    editor.toggle_break(1, true).unwrap();
+    assert!(editor.import().score.parts[0].measures[1].new_page);
+    assert!(broken(&editor));
+}

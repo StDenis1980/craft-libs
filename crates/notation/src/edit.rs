@@ -985,6 +985,19 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Makes the measure begin a new system, or with `page` a new page; on one that does,
+    /// takes that away. The first measure begins both anyway.
+    pub fn toggle_break(&mut self, measure: usize, page: bool) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if measure == 0 {
+            return Err(EditError::NoNote);
+        }
+        let text = signs::toggle_break(&self.text, measure, page).ok_or(EditError::NoNote)?;
+        self.replace_all(text)
+    }
+
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
     /// a note where such a hairpin starts, takes it away.
     pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {

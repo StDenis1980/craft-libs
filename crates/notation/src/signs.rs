@@ -605,6 +605,54 @@ fn put_ending(measure: &mut String, left: bool, ending: &str) -> Option<()> {
     Some(())
 }
 
+/// Makes measure `index` begin a new system (or page), or takes that away. Said in the
+/// first part when it is added, taken from every part that says it.
+pub(crate) fn toggle_break(text: &str, index: usize, page: bool) -> Option<String> {
+    let attribute = if page { "new-page" } else { "new-system" };
+    let asked = format!(" {attribute}=\"yes\"");
+    let single = format!(" {attribute}='yes'");
+    let parts = measure_ranges(text)?;
+    let print_of = |measure: &str| children(measure)?.into_iter().find(|c| c.0 == "print").map(|c| c.1);
+    let opening_tag = |print: &str| print.find('>').map(|end| print.get(..end).unwrap_or_default().to_owned());
+    let mut out = text.to_string();
+    let mut there = false;
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let measure = text.get(range.clone())?;
+        let Some(print) = print_of(measure) else { continue };
+        let block = measure.get(print.clone())?;
+        let tag = opening_tag(block)?;
+        if tag.contains(&asked) || tag.contains(&single) {
+            there = true;
+            let start = range.start + print.start;
+            out.replace_range(start..start + tag.len(), &tag.replace(&asked, "").replace(&single, ""));
+        }
+    }
+    if there {
+        return Some(out);
+    }
+    let range = parts.first()?.get(index)?.clone();
+    let mut measure = text.get(range.clone())?.to_string();
+    match print_of(&measure) {
+        Some(print) => {
+            let at = print.start + "<print".len();
+            // A "no" that stands there gives way.
+            let block = measure.get(print.clone())?;
+            let tag = opening_tag(block)?;
+            let cleared = tag.replace(&format!(" {attribute}=\"no\""), "").replace(&format!(" {attribute}='no'"), "");
+            measure.replace_range(print.start..print.start + tag.len(), &cleared);
+            measure.insert_str(at, &asked);
+        }
+        None => {
+            let first = children(&measure)?.first().map(|c| c.1.start);
+            let at = first.or_else(|| measure.rfind("</measure>"))?;
+            measure.insert_str(at, &format!("<print{asked}/>\n      "));
+        }
+    }
+    out.replace_range(range, &measure);
+    Some(out)
+}
+
 /// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
 /// away if one of that number starts at `first`. Says which it did: true where it was put.
 pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {
