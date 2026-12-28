@@ -443,7 +443,7 @@ impl Editor {
         let ticks = ticks / event.duration.den();
         self.grouped(|editor| {
             // A file counting too coarsely for the parts is made to count finer.
-            let finer = [1, 3, 5, 15].into_iter().find(|k| (ticks * k).is_multiple_of(u64::from(actual))).ok_or(EditError::Unwritable)?;
+            let finer = (1..=u64::from(actual)).find(|k| (ticks * k).is_multiple_of(u64::from(actual))).ok_or(EditError::Unwritable)?;
             if finer > 1 {
                 let text = xml::rescale(&editor.text, at.part, finer).ok_or(EditError::Unwritable)?;
                 editor.set_text(text)?;
