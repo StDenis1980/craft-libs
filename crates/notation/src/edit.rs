@@ -1016,6 +1016,26 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Lays the score out for a page of `width` by `height` millimetres with margins of
+    /// `margin`, with staves `staff` millimetres high.
+    pub fn set_page(&mut self, width: f32, height: f32, margin: f32, staff: f32) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        // Bounds the engraver accepts, so what is asked for is what is drawn.
+        let space = staff / 4.0;
+        let fits = (3.0..=12.0).contains(&staff)
+            && (60.0..=600.0).contains(&(width / space))
+            && (60.0..=900.0).contains(&(height / space))
+            && margin >= 0.0
+            && margin <= width / 4.0;
+        if !fits {
+            return Err(EditError::Unwritable);
+        }
+        let text = signs::set_page(&self.text, width, height, margin, staff).ok_or(EditError::Unwritable)?;
+        self.replace_all(text)
+    }
+
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
     /// a note where such a hairpin starts, takes it away.
     pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {

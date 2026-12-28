@@ -376,3 +376,15 @@ fn a_double_bar_and_a_segno_are_put_and_taken_away() {
     editor.toggle_sign(0, false).unwrap();
     assert!(first(&editor).barlines.is_empty() && first(&editor).directions.is_empty());
 }
+
+#[test]
+fn a_page_and_staff_size_replace_the_files_own_and_keep_the_rest() {
+    let xml = r#"<?xml version="1.0"?><score-partwise><defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling><word-font font-size="10"/></defaults><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    editor.set_page(210.0, 297.0, 12.0, 6.0).unwrap();
+    let page = editor.import().score.page.unwrap();
+    // A4 in staff spaces of 1.5 mm.
+    assert!((page.width - 140.0).abs() < 0.1 && (page.space_mm - 1.5).abs() < 0.01);
+    assert!(String::from_utf8(editor.save().unwrap()).unwrap().contains("word-font"));
+    assert!(editor.set_page(210.0, 297.0, 12.0, 40.0).is_err());
+}

@@ -723,6 +723,44 @@ pub(crate) fn toggle_sign(text: &str, index: usize, name: &str) -> Option<String
     Some(out)
 }
 
+/// The score laid out for a page of `width` by `height` millimetres with margins of `margin`,
+/// with staves `staff` millimetres high. The rest of the file's defaults stay.
+pub(crate) fn set_page(text: &str, width: f32, height: f32, margin: f32, staff: f32) -> Option<String> {
+    // The file counts in tenths of the space between two staff lines; a staff is four spaces.
+    let tenths = |mm: f32| mm / staff * 40.0;
+    let scaling = format!("<scaling><millimeters>{staff:.3}</millimeters><tenths>40</tenths></scaling>");
+    let m = tenths(margin);
+    let layout = format!(
+        "<page-layout><page-height>{:.2}</page-height><page-width>{:.2}</page-width><page-margins type=\"both\"><left-margin>{m:.2}</left-margin><right-margin>{m:.2}</right-margin><top-margin>{m:.2}</top-margin><bottom-margin>{m:.2}</bottom-margin></page-margins></page-layout>",
+        tenths(height),
+        tenths(width),
+    );
+    let root = text.find("<score-partwise").or_else(|| text.find("<score-timewise"))?;
+    let mut out = text.to_string();
+    match out.find("<defaults") {
+        None => {
+            let at = ["<credit", "<part-list"].iter().filter_map(|t| out.get(root..).and_then(|x| x.find(t))).min()? + root;
+            out.insert_str(at, &format!("<defaults>{scaling}{layout}</defaults>\n  "));
+        }
+        Some(start) => {
+            let rest = out.get(start..)?;
+            let open = rest.find('>')? + 1;
+            let end = if rest.get(..open)?.ends_with("/>") { open } else { rest.find("</defaults>")? + "</defaults>".len() };
+            let block = rest.get(..end)?;
+            let mut kept = String::new();
+            if !block.ends_with("/>") {
+                for (name, range) in children(block)? {
+                    if name != "scaling" && name != "page-layout" {
+                        kept.push_str(block.get(range)?);
+                    }
+                }
+            }
+            out.replace_range(start..start + end, &format!("<defaults>{scaling}{layout}{kept}</defaults>"));
+        }
+    }
+    Some(out)
+}
+
 /// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
 /// away if one of that number starts at `first`. Says which it did: true where it was put.
 pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {
