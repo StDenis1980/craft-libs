@@ -4,6 +4,22 @@ use super::section::comment_reference_style;
 use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, PartRels, ShapeKind, TextColor, W, Wrap, Writer, emu, n, rpr, rt};
 
 impl Writer<'_> {
+    /// A comment's id, then those of the replies that stand on its range (and theirs), in id order.
+    fn with_replies(&self, id: u32) -> Vec<u32> {
+        let mut out = vec![id];
+        let mut next = 0;
+        while let Some(at) = out.get(next).copied() {
+            next += 1;
+            if let Some(r) = self.reply_ranges.get(&at) {
+                let mut r = r.clone();
+                r.sort_unstable();
+                let fresh: Vec<u32> = r.into_iter().filter(|x| !out.contains(x)).collect();
+                out.extend(fresh);
+            }
+        }
+        out
+    }
+
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
         match o {
@@ -31,19 +47,23 @@ impl Writer<'_> {
             InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &self.ids.perm(*id).to_string())]),
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
-                    w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
+                    for id in self.with_replies(*id) {
+                        w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
+                    }
                 }
             }
             InlineObject::CommentEnd { id } => {
                 if self.doc.comments.contains_key(id) {
-                    let s = id.to_string();
-                    w.empty("w:commentRangeEnd", &[("w:id", &s)]);
-                    w.open("w:r", &[]);
-                    w.open("w:rPr", &[]);
-                    w.val("w:rStyle", comment_reference_style(self.doc));
-                    w.close("w:rPr");
-                    w.empty("w:commentReference", &[("w:id", &s)]);
-                    w.close("w:r");
+                    for id in self.with_replies(*id) {
+                        let s = id.to_string();
+                        w.empty("w:commentRangeEnd", &[("w:id", &s)]);
+                        w.open("w:r", &[]);
+                        w.open("w:rPr", &[]);
+                        w.val("w:rStyle", comment_reference_style(self.doc));
+                        w.close("w:rPr");
+                        w.empty("w:commentReference", &[("w:id", &s)]);
+                        w.close("w:r");
+                    }
                 }
             }
             InlineObject::Equation { linear, display, math } => {

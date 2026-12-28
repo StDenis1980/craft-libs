@@ -8,6 +8,7 @@ use super::{
     Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
 };
 use crate::package::FONT_TABLE_PART;
+use craft_wordmodel::{InlineObject, StoryRef};
 
 /// Tinta Office: the overrides by part name after the main part, so a save's bytes don't depend on
 /// the order the parts were produced in (a chart kept from the file or written from its model).
@@ -39,6 +40,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     };
     let mut wr = Writer {
         eq_number: 0,
+        reply_ranges: reply_ranges(doc),
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
@@ -568,4 +570,29 @@ pub(super) fn sniff(bytes: &[u8]) -> &'static str {
     } else {
         "bin"
     }
+}
+
+/// The replies with no range of their own in any story, by the comment they reply to.
+fn reply_ranges(doc: &Document) -> HashMap<u32, Vec<u32>> {
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+    if !doc.comments.values().any(|c| c.parent.is_some()) {
+        return out;
+    }
+    let mut own = std::collections::HashSet::new();
+    let stories = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id)));
+    for story in stories {
+        for path in doc.para_paths(story) {
+            if let Some(p) = doc.para(story, &path) {
+                own.extend(p.objects.iter().filter_map(|o| if let InlineObject::CommentEnd { id } = o { Some(*id) } else { None }));
+            }
+        }
+    }
+    for (id, c) in &doc.comments {
+        if let Some(parent) = c.parent.filter(|p| doc.comments.contains_key(p))
+            && !own.contains(id)
+        {
+            out.entry(parent).or_default().push(*id);
+        }
+    }
+    out
 }
