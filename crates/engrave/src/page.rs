@@ -890,9 +890,8 @@ impl Layout<'_> {
         }
     }
 
-    fn barlines(&self, slot: Slot, tops: &[f32], carry: &mut Carry, out: &mut Vec<Item>) {
+    fn barlines(&self, slot: Slot, tops: &[f32], out: &mut Vec<Item>) {
         let Some(first) = self.score.parts.first().and_then(|p| p.measures.get(slot.index)) else { return };
-        let Some(&top) = tops.first() else { return };
         let right = slot.x + slot.width;
         let style = |location: &str| first.barlines.iter().find(|b| b.location == location);
         let last = slot.index + 1 == self.score.parts.first().map_or(0, |p| p.measures.len());
@@ -929,7 +928,6 @@ impl Layout<'_> {
                 }
             }
         }
-        volta(first, slot.x, right, top - 4.5, &mut carry.ending, out);
     }
 }
 
@@ -1276,10 +1274,14 @@ impl Layout<'_> {
             for group in cross.groups.iter().flatten() {
                 cross_beam(group, &cross.loose, &mut sheet.items);
             }
+            // Before the words and rehearsal marks, which then stand clear of the bracket.
+            if let Some((measure, top)) = self.score.parts.first().and_then(|p| p.measures.get(index)).zip(tops.first()) {
+                volta(measure, slot.x, slot.x + width, top - 4.5, &mut carry.ending, &mut sheet.items);
+            }
             for p in 0..self.score.parts.len() {
                 self.directions(slot, spacing, p, (&tops, from), carry, &mut sheet.items);
             }
-            self.barlines(slot, &tops, carry, &mut sheet.items);
+            self.barlines(slot, &tops, &mut sheet.items);
             x += width;
         }
         if let Some((beats, beat_type)) = coming {
