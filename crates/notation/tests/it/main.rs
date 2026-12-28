@@ -527,3 +527,27 @@ fn a_new_piece_starts_from_the_players_and_page_of_another() {
     // What is left is a score to write in, with every measure adding up.
     assert!(craft_notation::check(after, |_, _| None).iter().all(|f| matches!(f, craft_notation::Finding::Silent { .. })));
 }
+
+#[test]
+fn rehearsal_letters_are_placed_evenly_or_after_double_bars() {
+    let measure = |n: usize| {
+        let pickup = if n == 0 { r#" implicit="yes""# } else { "" };
+        let old = if n == 2 { "<direction><direction-type><rehearsal>Z</rehearsal></direction-type></direction>" } else { "" };
+        let bar = if n == 3 { r#"<barline location="right"><bar-style>light-light</bar-style></barline>"# } else { "" };
+        format!(r#"<measure number="{n}"{pickup}>{old}<note><rest/><duration>4</duration></note>{bar}</measure>"#)
+    };
+    let body: String = (0..7).map(measure).collect();
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">{body}</part></score-partwise>"#
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let marks = |editor: &Editor| (0..7).map(|m| editor.rehearsal(m)).collect::<Vec<_>>();
+    assert_eq!(editor.letter_rehearsals(Some(2)).unwrap(), 2);
+    assert_eq!(marks(&editor), ["", "", "", "A", "", "B", ""], "the pickup is not counted and the old mark goes");
+    assert_eq!(editor.letter_rehearsals(None).unwrap(), 1);
+    assert_eq!(marks(&editor), ["", "", "", "", "A", "", ""]);
+    assert_eq!(editor.letter_rehearsals(Some(50)).unwrap(), 0);
+    assert_eq!(marks(&editor), ["", "", "", "", "A", "", ""], "with nowhere to put one the marks stay");
+    assert!(editor.undo());
+    assert_eq!(marks(&editor)[3], "A", "one change to take back");
+}

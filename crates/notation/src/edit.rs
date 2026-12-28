@@ -978,6 +978,53 @@ impl Editor {
         self.set_above(NoteRef { part: 0, measure, note: 0 }, typed, signs::Above::Rehearsal)
     }
 
+    /// Puts letters (A, B, … then AA, BB, …) on the score, in place of its rehearsal marks and
+    /// as one change: every `every` measures, a pickup not counted, or with `None` after each
+    /// double bar line. How many were placed; with nowhere to place one, nothing changes.
+    pub fn letter_rehearsals(&mut self, every: Option<u32>) -> Result<usize, EditError> {
+        let Some(part) = self.import.score.parts.first() else { return Ok(0) };
+        let length = part.measures.len();
+        let places: Vec<usize> = match every {
+            Some(0) => Vec::new(),
+            Some(every) => {
+                let every = usize::try_from(every).unwrap_or(usize::MAX);
+                let first = part.measures.iter().position(|m| !m.implicit).unwrap_or(0);
+                std::iter::successors(first.checked_add(every), |at| at.checked_add(every)).take_while(|at| *at < length).collect()
+            }
+            None => (1..length)
+                .filter(|at| {
+                    part.measures
+                        .get(at - 1)
+                        .is_some_and(|m| m.barlines.iter().any(|b| b.location == "right" && b.style.as_deref() == Some("light-light")))
+                })
+                .collect(),
+        };
+        if places.is_empty() {
+            return Ok(0);
+        }
+        let marked: Vec<usize> = (0..length)
+            .filter(|at| {
+                let measure = part.measures.get(*at);
+                measure.is_some_and(|m| m.directions.iter().any(|d| matches!(d.kind, crate::DirectionKind::Text { boxed: true, .. })))
+            })
+            .collect();
+        let mut wanted: std::collections::BTreeMap<usize, String> = marked.into_iter().map(|at| (at, String::new())).collect();
+        for (number, at) in places.iter().enumerate() {
+            let letter = char::from(b'A' + u8::try_from(number % 26).unwrap_or_default());
+            wanted.insert(*at, std::iter::repeat_n(letter, number / 26 + 1).collect());
+        }
+        // From the last measure back, so the places found in the text still hold.
+        let mut text = self.text.clone();
+        for (measure, letter) in wanted.iter().rev() {
+            let (start, staff) = self.chord_start(NoteRef { part: 0, measure: *measure, note: 0 })?;
+            text = signs::set_above(&text, start, staff, letter, signs::Above::Rehearsal).ok_or(EditError::NoNote)?;
+        }
+        if text != self.text {
+            self.replace_all(text)?;
+        }
+        Ok(places.len())
+    }
+
     /// The rehearsal mark at the measure, or nothing.
     pub fn rehearsal(&self, measure: usize) -> String {
         self.above(NoteRef { part: 0, measure, note: 0 }, signs::Above::Rehearsal)
