@@ -607,3 +607,15 @@ fn a_segno_a_coda_and_a_fingering_are_drawn() {
     assert!(has('\u{E047}') && has('\u{E048}'));
     assert!(items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "3")));
 }
+
+#[test]
+fn a_rest_leaves_the_way_of_the_other_voice() {
+    let note = note("", "B", 1024, "whole").replace("<type>", "<voice>1</voice><type>");
+    let rest = r#"<backup><duration>1024</duration></backup><note><rest measure="yes"/><duration>1024</duration><voice>2</voice></note>"#;
+    let options = Options::default();
+    let alone = engrave(&score(r#"<note><rest measure="yes"/><duration>1024</duration></note>"#, 1), &options).unwrap();
+    let beside = engrave(&score(&format!("{note}{rest}"), 1), &options).unwrap();
+    // Under the first voice, so further down the page.
+    let height = |pages: &[Page]| glyphs(pages, '\u{E4E3}')[0].1;
+    assert!(height(&beside) > height(&alone));
+}

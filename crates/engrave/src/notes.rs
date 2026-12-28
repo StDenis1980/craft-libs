@@ -330,6 +330,21 @@ fn long_rest(staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     (staff.left + staff.width / 2.0, middle)
 }
 
+/// How far a rest leaves the middle of the staff to clear another voice sounding at the same
+/// time: up for the first voice, down for the others.
+fn rest_shift(rest: &Event, staff: &StaffNotes) -> i32 {
+    let end = |e: &Event| e.onset.checked_add(e.duration).unwrap_or(e.onset);
+    let mut beside =
+        staff.events.iter().filter(|e| !e.hidden && !e.grace && e.voice != rest.voice && e.onset < end(rest) && rest.onset < end(e)).peekable();
+    if beside.peek().is_none() {
+        0
+    } else if beside.all(|e| rest.voice < e.voice) {
+        4
+    } else {
+        -4
+    }
+}
+
 /// Draws a rest and returns its middle.
 fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     let full = fills_bar(p.event, staff);
@@ -339,12 +354,13 @@ fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     let whole = full || p.value == NoteValue::Whole;
     let value = if whole { NoteValue::Whole } else { p.value };
     let x = if full { staff.left + staff.width / 2.0 - 0.6 } else { p.x };
-    let position = if value == NoteValue::Whole { 6 } else { 4 };
+    let position = if value == NoteValue::Whole { 6 } else { 4 } + rest_shift(p.event, staff);
     out.push(Item::Glyph { x, y: y_of(staff.top, position), code: glyph::rest(value), scale: p.scale() });
+    let shift = position - if value == NoteValue::Whole { 6 } else { 4 };
     for d in 0..p.event.dots.min(3) {
-        out.push(Item::Glyph { x: x + 1.6 + f32::from(d) * 0.6, y: y_of(staff.top, 5), code: glyph::DOT, scale: 1.0 });
+        out.push(Item::Glyph { x: x + 1.6 + f32::from(d) * 0.6, y: y_of(staff.top, 5 + shift), code: glyph::DOT, scale: 1.0 });
     }
-    (x + 0.6, y_of(staff.top, 4))
+    (x + 0.6, y_of(staff.top, 4 + shift))
 }
 
 fn heads<'a>(p: &Placed<'a>, top: f32, out: &mut Vec<Item>, drawn: &mut Vec<(&'a Note, f32, f32)>) -> Vec<(Pitch, Point)> {
