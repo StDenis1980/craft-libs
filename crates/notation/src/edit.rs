@@ -123,6 +123,8 @@ pub enum EditError {
     Transpose,
     #[error("a measure with a repeat or an ending cannot be removed")]
     RepeatMeasure,
+    #[error("a repeat already ends this measure")]
+    RepeatBar,
 }
 
 pub struct Editor {
@@ -1049,7 +1051,7 @@ impl Editor {
         if !self.editable {
             return Err(EditError::Encoding);
         }
-        let text = signs::toggle_double_bar(&self.text, measure).ok_or(EditError::RepeatMeasure)?;
+        let text = signs::toggle_double_bar(&self.text, measure).ok_or(EditError::RepeatBar)?;
         self.replace_all(text)
     }
 
