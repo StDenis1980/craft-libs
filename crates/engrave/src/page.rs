@@ -1252,8 +1252,21 @@ impl Layout<'_> {
         widths.is_some_and(|w| w.iter().sum::<f32>() >= 0.9 * (self.right() - self.left(number)))
     }
 
+    /// The key a measure changes to at its start, on this staff.
+    fn key_at(&self, staff: &Staff, measure: usize) -> Option<i8> {
+        let changes = &self.score.parts.get(staff.part)?.measures.get(measure)?.changes;
+        let here = changes.iter().filter(|c| c.onset == Time::ZERO && c.staff.is_none_or(|s| s == staff.number));
+        here.filter_map(|c| if let ChangeKind::Key { fifths, .. } = c.kind { Some(fifths) } else { None }).next_back()
+    }
+
     /// One line of music: `line.measures` justified across the page.
     fn system(&self, line: Line, carry: &mut Carry, sheet: &mut Sheet) {
+        // A key that changes where a line starts is the key the line starts with.
+        if let Some(&first) = line.measures.first().filter(|&&m| m > 0) {
+            for (staff, state) in self.staves.iter().zip(&mut carry.states) {
+                state.fifths = self.key_at(staff, first).unwrap_or(state.fifths);
+            }
+        }
         let mut x = self.left(line.number) + self.prefix(carry, line.number == 0);
         let found = || line.measures.iter().filter_map(|i| line.spacings.get(*i));
         let notes: f32 = found().map(|s| s.notes).sum();
@@ -1261,7 +1274,22 @@ impl Layout<'_> {
         // A new time signature on the next line is announced at the end of this one.
         // A file may repeat the signature in force, which is not a change.
         let coming = line.measures.last().and_then(|&last| self.meter_at(last + 1).filter(|next| self.meter_in_force(last).as_ref() != Some(next)));
-        let announced = if coming.is_some() { 3.0 } else { 0.0 };
+        // A key that changes on the next line is announced there too: (old, new) by staff.
+        let next = line.measures.last().map(|&last| last + 1);
+        let keys: Vec<Option<(i8, i8)>> = self
+            .staves
+            .iter()
+            .zip(&carry.states)
+            .map(|(staff, state)| {
+                // What this line's own measures changed counts as the old key.
+                let old = line.measures.iter().filter_map(|&m| self.key_at(staff, m)).next_back().unwrap_or(state.fifths);
+                next.and_then(|m| self.key_at(staff, m)).filter(|new| *new != old).map(|new| (old, new))
+            })
+            .collect();
+        let signs = |&(old, new): &(i8, i8)| if new == 0 { f32::from(old.unsigned_abs().min(7)) * 0.9 } else { f32::from(new.unsigned_abs().min(7)) };
+        let room = keys.iter().flatten().map(signs).fold(0.0f32, f32::max);
+        let room = if room > 0.0 { room + 1.0 } else { 0.0 };
+        let announced = if coming.is_some() { 3.0 } else { 0.0 } + room;
         let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full, and its
         // staves stop where its music does.
@@ -1319,7 +1347,18 @@ impl Layout<'_> {
                 lift(item, y - highest);
             }
         }
+        for (((staff, top), key), state) in self.staves.iter().zip(&tops).zip(&keys).zip(&carry.states) {
+            let Some(&(old, new)) = key.as_ref() else { continue };
+            sized(*top, staff.size, &mut sheet.items, |at, out| {
+                let lead = (x + 0.6) / staff.size;
+                match new {
+                    0 => draw_naturals(old, state.clef, lead, at, out),
+                    fifths => draw_key(fifths, state.clef, lead, at, out),
+                };
+            });
+        }
         if let Some((beats, beat_type)) = coming {
+            let x = x + room;
             for (staff, top) in self.staves.iter().zip(&tops) {
                 sized(*top, staff.size, &mut sheet.items, |at, out| draw_meter(&beats, beat_type, (x + 0.8) / staff.size, at, out));
             }

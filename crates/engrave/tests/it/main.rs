@@ -629,3 +629,21 @@ fn an_ending_bracket_goes_over_a_high_note_and_its_mark() {
     // The number of the ending and the bracket with it stand above the sign.
     assert!(text_y(&pages, "1.") < fermata.1 - 1.3, "{} {}", text_y(&pages, "1."), fermata.1);
 }
+
+#[test]
+fn a_key_that_changes_with_the_line_is_announced_and_then_starts_the_line() {
+    let flat = '\u{E260}';
+    let sharp = '\u{E262}';
+    let break_line = r#"<print new-system="yes"/>"#;
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">
+        <measure number="1"><attributes><divisions>1</divisions><key><fifths>2</fifths></key></attributes><note><rest/><duration>4</duration></note></measure>
+        <measure number="2">{break_line}<attributes><key><fifths>-1</fifths></key></attributes><note><rest/><duration>4</duration></note></measure>
+        </part></score-partwise>"#
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let (flats, sharps) = (glyphs(&pages, flat), glyphs(&pages, sharp));
+    // The flat stands at the end of the first line and again at the start of the second,
+    // where the two sharps of the old key are not repeated.
+    assert_eq!((flats.len(), sharps.len()), (2, 2), "{flats:?} {sharps:?}");
+}
