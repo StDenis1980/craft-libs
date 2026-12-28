@@ -1,4 +1,4 @@
-use craft_notation::{Editor, NoteRef, NoteValue, PitchChange, Step, import_musicxml};
+use craft_notation::{Editor, MARKS, NoteRef, NoteValue, PitchChange, Step, import_musicxml};
 
 /// G major: F# from the key, then a natural, a second F (natural by the first), and a tie over
 /// the barline.
@@ -407,4 +407,22 @@ fn the_tempo_of_a_removed_top_part_passes_to_the_next() {
     let text = saved(&editor);
     assert!(text.contains("<per-minute>96</per-minute>") && text.contains(r#"tempo="96""#), "{text}");
     assert!(!text.contains("dolce"), "what the part itself said goes with it: {text}");
+}
+
+#[test]
+fn a_mark_is_put_on_a_note_and_taken_off_again() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let plain = editor.save().unwrap();
+    let marks = |e: &Editor| e.import().score.parts[0].measures[0].events[0].articulations.clone();
+    for mark in MARKS {
+        editor.toggle_mark(at(0, 0), mark).unwrap();
+    }
+    assert_eq!(marks(&editor).len(), MARKS.len(), "{:?}", marks(&editor));
+    editor.toggle_mark(at(0, 0), "accent").unwrap();
+    assert!(!marks(&editor).iter().any(|m| m == "accent") && marks(&editor).iter().any(|m| m == "staccato"));
+    for mark in MARKS.into_iter().filter(|m| *m != "accent") {
+        editor.toggle_mark(at(0, 0), mark).unwrap();
+    }
+    assert!(marks(&editor).is_empty(), "{:?}", marks(&editor));
+    assert_eq!(editor.save().unwrap().len(), plain.len(), "nothing is left behind");
 }

@@ -33,7 +33,7 @@ mod time;
 mod words;
 mod xml;
 
-pub use edit::{EditError, Editor, NoteRef, PitchChange};
+pub use edit::{EditError, Editor, MARKS, NoteRef, PitchChange};
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use template::{INSTRUMENTS, Instrument, NewScore, new_score};

@@ -38,6 +38,9 @@ fn trim(history: &mut Vec<String>) {
 }
 
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
+/// The articulations and the pause [`Editor::toggle_mark`] writes.
+pub const MARKS: [&str; 5] = ["staccato", "accent", "tenuto", "strong-accent", "fermata"];
+
 /// in measure `measure` of part `part`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NoteRef {
@@ -738,6 +741,34 @@ impl Editor {
         let start = edit.note(at.measure, first)?.range.start;
         let text = signs::set_dynamic(&self.text, start, chosen.staff, mark).ok_or(EditError::NoNote)?;
         if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Puts the mark (one of [`MARKS`]) on the note or chord, or takes it away if it is there.
+    pub fn toggle_mark(&mut self, at: NoteRef, mark: &str) -> Result<(), EditError> {
+        if !MARKS.contains(&mark) {
+            return Err(EditError::Unwritable);
+        }
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let event = edit.measure(at.measure)?.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        // Only a fermata can rest on a rest.
+        if event.notes.is_empty() && mark != "fermata" {
+            return Err(EditError::Rest);
+        }
+        let there = event.articulations.iter().any(|name| name == mark || (mark == "fermata" && name.starts_with("fermata")));
+        let chord: Vec<usize> = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).collect();
+        let first = chord.iter().copied().min().unwrap_or(at.note);
+        if there {
+            for index in chord {
+                edit.note(at.measure, index)?.unmark(mark);
+            }
+        } else if mark == "fermata" {
+            edit.note(at.measure, first)?.notate("<fermata/>".into());
+        } else {
+            edit.note(at.measure, first)?.notate(format!("<articulations><{mark}/></articulations>"));
+        }
+        let edits = edit.finish();
+        self.apply(edits)
     }
 
     /// Puts a syllable of the first verse under the note; empty text takes it away. A

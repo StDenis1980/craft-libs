@@ -221,6 +221,34 @@ impl NoteXml {
         });
     }
 
+    /// Takes away the fermata, or the articulation of this name, leaving the others.
+    pub fn unmark(&mut self, mark: &str) {
+        if mark == "fermata" {
+            self.filter_notations(|name, _| name != "fermata");
+        } else {
+            for child in self.children.iter_mut().filter(|c| c.name == "notations") {
+                let Some(groups) = elements(&child.xml, 1) else { continue };
+                // From the end, so that the ranges before stay where they are.
+                for (_, group) in groups.iter().rev().filter(|g| g.0 == "articulations") {
+                    let inner = child.xml.get(group.clone()).unwrap_or_default().to_string();
+                    let Some(marks) = elements(&inner, 1) else { continue };
+                    let mut left = inner.clone();
+                    for (_, range) in marks.iter().rev().filter(|m| m.0 == mark) {
+                        left.replace_range(range.clone(), "");
+                    }
+                    if marks.iter().all(|m| m.0 == mark) {
+                        child.xml.replace_range(group.clone(), "");
+                    } else {
+                        child.xml.replace_range(group.clone(), &left);
+                    }
+                }
+            }
+            // A `notations` left with nothing in it goes too.
+            self.filter_notations(|_, _| true);
+        }
+        self.changed = true;
+    }
+
     /// Drops the `start` or `stop` end of the slur `number`.
     pub fn unslur(&mut self, end: &str, number: u8) {
         self.filter_notations(|name, xml| {
