@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use craft_xml::Options;
 
+use crate::clip::{self, Clip};
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
@@ -106,6 +107,10 @@ pub enum EditError {
     TripletInUse,
     #[error("that is not a chord symbol this program knows")]
     UnknownChord,
+    #[error("the measure copied has another time signature")]
+    ClipMeter,
+    #[error("the measure copied has another number of staves")]
+    ClipStaves,
 }
 
 pub struct Editor {
@@ -769,6 +774,30 @@ impl Editor {
         }
         let edits = edit.finish();
         self.apply(edits)
+    }
+
+    /// The music of a part's measure, to [`Editor::paste_measure`] elsewhere.
+    pub fn copy_measure(&self, part: usize, measure: usize) -> Result<Clip, EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        clip::copy(&self.text, part, measure, staves).ok_or(EditError::NoNote)
+    }
+
+    /// Puts the copied music in place of what the measure holds. Ties, slurs and hairpins
+    /// that led out of the copy are left behind.
+    pub fn paste_measure(&mut self, part: usize, measure: usize, clip: &Clip) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        let text = clip::paste(&self.text, part, measure, staves, clip).map_err(|e| match e {
+            clip::PasteError::Meter => EditError::ClipMeter,
+            clip::PasteError::Staves => EditError::ClipStaves,
+            clip::PasteError::Unwritable => EditError::Unwritable,
+        })?;
+        self.replace_all(text)
     }
 
     /// Starts (`forward`) or ends a repeat at the measure, in every part, or takes it away.

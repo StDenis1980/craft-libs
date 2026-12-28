@@ -445,3 +445,16 @@ fn repeats_and_hairpins_go_on_and_come_off() {
     editor.toggle_hairpin(at(0, 0), true).unwrap();
     assert_eq!(marks(&editor), 0);
 }
+
+#[test]
+fn a_copied_measure_replaces_the_music_of_another_and_leaves_its_ties_behind() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let clip = editor.copy_measure(0, 0).unwrap();
+    editor.paste_measure(0, 1, &clip).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    let sounding = |m: usize| measures[m].events.iter().map(|e| e.notes.iter().filter_map(|n| n.pitch).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(sounding(0), sounding(1));
+    assert!(measures[1].events.iter().flat_map(|e| &e.notes).all(|n| !n.tie_start && !n.tie_stop));
+    assert!(editor.undo().unwrap());
+    assert_eq!(editor.import().score.parts[0].measures[1].events.len(), 1);
+}
