@@ -113,6 +113,10 @@ pub enum EditError {
     ClipStaves,
     #[error("there are not enough measures left for what was copied")]
     ClipTooLong,
+    #[error("a score keeps at least one measure")]
+    OnlyMeasure,
+    #[error("a measure with a repeat or an ending cannot be removed")]
+    RepeatMeasure,
 }
 
 pub struct Editor {
@@ -657,6 +661,28 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Puts an empty measure before the measure `index` of every part.
+    pub fn insert_measure(&mut self, index: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::insert(&self.text, index).ok_or(EditError::CannotAdd)?;
+        self.replace_all(text)
+    }
+
+    /// Takes the measure `index` out of every part, notes and all.
+    pub fn delete_measure(&mut self, index: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::delete(&self.text, index).map_err(|e| match e {
+            measures::DeleteError::Only => EditError::OnlyMeasure,
+            measures::DeleteError::Repeat => EditError::RepeatMeasure,
+            measures::DeleteError::Unwritable => EditError::Unwritable,
+        })?;
+        self.replace_all(text)
+    }
+
     /// Removes the last measure, if no part has a note in it.
     pub fn remove_last_measure(&mut self) -> Result<(), EditError> {
         if !self.editable {
@@ -747,6 +773,48 @@ impl Editor {
         let first = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
         let start = edit.note(at.measure, first)?.range.start;
         let text = signs::set_dynamic(&self.text, start, chosen.staff, mark).ok_or(EditError::NoNote)?;
+        if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Writes words over the note, such as "dolce"; empty text removes them.
+    pub fn set_text_above(&mut self, at: NoteRef, typed: &str) -> Result<(), EditError> {
+        self.set_above(at, typed, signs::Above::Words)
+    }
+
+    /// Sets the tempo mark at the note: words, quarter notes a minute, or both ("Allegro
+    /// 120"); empty text removes it.
+    pub fn set_tempo(&mut self, at: NoteRef, typed: &str) -> Result<(), EditError> {
+        self.set_above(at, typed, signs::Above::Tempo)
+    }
+
+    /// The words over the note, or nothing.
+    pub fn text_above(&self, at: NoteRef) -> String {
+        self.above(at, signs::Above::Words)
+    }
+
+    /// The tempo mark at the note as it would be typed, or nothing.
+    pub fn tempo(&self, at: NoteRef) -> String {
+        self.above(at, signs::Above::Tempo)
+    }
+
+    /// Where the chord of the note starts in the text, and its staff.
+    fn chord_start(&self, at: NoteRef) -> Result<(usize, u8), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let first = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
+        Ok((edit.note(at.measure, first)?.range.start, chosen.staff))
+    }
+
+    fn above(&self, at: NoteRef, kind: signs::Above) -> String {
+        self.chord_start(at).map(|(start, _)| signs::above(&self.text, start, kind)).unwrap_or_default()
+    }
+
+    fn set_above(&mut self, at: NoteRef, typed: &str, kind: signs::Above) -> Result<(), EditError> {
+        if typed.len() > 200 || typed.chars().any(char::is_control) {
+            return Err(EditError::Unwritable);
+        }
+        let (start, staff) = self.chord_start(at)?;
+        let text = signs::set_above(&self.text, start, staff, typed, kind).ok_or(EditError::NoNote)?;
         if text == self.text { Ok(()) } else { self.replace_all(text) }
     }
 

@@ -463,3 +463,47 @@ fn a_copied_measure_replaces_the_music_of_another_and_leaves_its_ties_behind() {
     editor.paste_measures(0, 0, &both).unwrap();
     assert!(editor.import().score.parts[0].measures[0].events.iter().flat_map(|e| &e.notes).any(|n| n.tie_start));
 }
+
+#[test]
+fn a_measure_put_in_or_taken_out_leaves_the_signatures_at_the_start() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let meters = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.changes.len()).collect::<Vec<_>>();
+    let notes = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.events.iter().map(|e| e.notes.len()).sum()).collect::<Vec<usize>>();
+    let (before_changes, before) = (meters(&editor), notes(&editor));
+    editor.insert_measure(0).unwrap();
+    assert_eq!(notes(&editor)[0], 0);
+    assert_eq!(notes(&editor)[1..], before[..]);
+    assert_eq!(meters(&editor)[0], before_changes[0]);
+    let parts = &editor.import().score.parts[0];
+    assert!(parts.measures.iter().flat_map(|m| &m.events).flat_map(|e| &e.notes).filter(|n| n.tie_start).count() == 1);
+    editor.delete_measure(0).unwrap();
+    assert_eq!(notes(&editor), before);
+    assert_eq!(meters(&editor), before_changes);
+    editor.delete_measure(0).unwrap();
+    assert!(editor.import().score.parts[0].measures[0].events.iter().flat_map(|e| &e.notes).all(|n| !n.tie_stop));
+}
+
+#[test]
+fn words_and_a_tempo_stand_over_a_note_and_come_off_again() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let note = at(0, 0);
+    let original = editor.save().unwrap();
+    editor.set_text_above(note, "dolce & calm").unwrap();
+    editor.set_tempo(note, "Allegro 120").unwrap();
+    assert_eq!(editor.text_above(note), "dolce & calm");
+    assert_eq!(editor.tempo(note), "Allegro 120");
+    editor.set_tempo(note, "96").unwrap();
+    assert_eq!(editor.tempo(note), "96");
+    assert_eq!(editor.text_above(note), "dolce & calm");
+    editor.set_tempo(note, "").unwrap();
+    editor.set_text_above(note, "").unwrap();
+    assert_eq!(editor.save().unwrap(), original);
+}
+
+#[test]
+fn a_measure_goes_into_a_file_that_quotes_with_apostrophes() {
+    let mut editor = Editor::open(SCORE.replace('"', "'").into()).unwrap();
+    editor.insert_measure(1).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    assert_eq!(measures.iter().map(|m| m.number.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+}

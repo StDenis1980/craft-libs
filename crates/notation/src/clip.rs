@@ -80,16 +80,16 @@ fn untag(xml: &mut String, name: &str, kind: &str) {
 }
 
 /// Drops the ends of ties, slurs and hairpins whose other end is not among the elements.
-fn close(elements: &mut [String]) {
+fn close(elements: &mut [String], leading: bool, trailing: bool) {
     for (name, begin, end) in [("tie", "start", "stop"), ("tied", "start", "stop"), ("slur", "start", "stop")] {
         let has = |e: &String, kind| typed(e, name, kind);
         let firsts: Vec<bool> = (0..elements.len()).map(|i| elements.iter().take(i).any(|e| has(e, begin))).collect();
         let lasts: Vec<bool> = (0..elements.len()).map(|i| elements.iter().skip(i + 1).any(|e| has(e, end))).collect();
         for (i, element) in elements.iter_mut().enumerate() {
-            if !firsts.get(i).copied().unwrap_or_default() {
+            if leading && !firsts.get(i).copied().unwrap_or_default() {
                 untag(element, name, end);
             }
-            if !lasts.get(i).copied().unwrap_or_default() {
+            if trailing && !lasts.get(i).copied().unwrap_or_default() {
                 untag(element, name, begin);
             }
         }
@@ -97,7 +97,7 @@ fn close(elements: &mut [String]) {
     let wedge = |e: &String| e.contains("<wedge ");
     let paired = elements.iter().filter(|e| wedge(e)).count() % 2 == 0;
     let opens = elements.iter().find(|e| wedge(e)).is_none_or(|e| !typed(e, "wedge", "stop"));
-    if !(paired && opens) {
+    if leading && trailing && !(paired && opens) {
         elements.iter_mut().filter(|e| wedge(e) && e.starts_with("<direction")).for_each(String::clear);
     }
 }
@@ -115,12 +115,25 @@ pub(crate) fn copy(text: &str, part: usize, first: usize, last: usize, staves: u
     }
     // Ties and slurs across the barlines inside the copy are whole.
     let mut all: Vec<String> = bars.iter().flat_map(|b| b.elements.iter().cloned()).collect();
-    close(&mut all);
+    close(&mut all, true, true);
     let mut all = all.into_iter();
     for bar in &mut bars {
         bar.elements = all.by_ref().take(bar.elements.len()).filter(|e| !e.is_empty()).collect();
     }
     (!bars.is_empty()).then_some(Clip { measures: bars, staves })
+}
+
+/// The measure without the ties and slurs that led to the measure before it (`leading`) or
+/// after it (`trailing`), for when another measure comes between them.
+pub(crate) fn part_ways(measure: &str, leading: bool, trailing: bool) -> Option<String> {
+    let found: Vec<Range<usize>> = children(measure)?.into_iter().filter(|c| MUSIC.contains(&c.0.as_str())).map(|c| c.1).collect();
+    let mut elements: Vec<String> = found.iter().map(|r| measure.get(r.clone()).map(str::to_string)).collect::<Option<_>>()?;
+    close(&mut elements, leading, trailing);
+    let mut out = measure.to_string();
+    for (range, element) in found.into_iter().zip(elements).rev() {
+        out.replace_range(range, &element);
+    }
+    Some(out)
 }
 
 /// Why a clip does not fit where it is to go.

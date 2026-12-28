@@ -321,3 +321,99 @@ fn without(xml: &str, names: &[&str]) -> Option<String> {
     }
     Some(out)
 }
+
+/// Words over a note, or the tempo mark there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Above {
+    Words,
+    Tempo,
+}
+
+/// Where the direction of that kind stands among those right before the note.
+fn standing_above(text: &str, note: usize, kind: Above) -> Option<Range<usize>> {
+    let mut end = text.get(..note)?.trim_end().len();
+    loop {
+        let before = text.get(..end)?.strip_suffix("</direction>")?;
+        let start = before.rfind("<direction>").into_iter().chain(before.rfind("<direction ")).max()?;
+        let found = before.get(start..)?;
+        // An end tag inside means `start` belongs to an earlier direction.
+        if found.contains("</direction>") {
+            return None;
+        }
+        let tempo = found.contains("<metronome") || found.contains("font-weight=\"bold\"");
+        let words = found.contains("<words") && !found.contains("placement=\"below\"");
+        if match kind {
+            Above::Tempo => tempo,
+            Above::Words => words && !tempo,
+        } {
+            return Some(start..end);
+        }
+        end = before.get(..start)?.trim_end().len();
+    }
+}
+
+/// The text of the elements `<tag …>text</tag>` in `xml`.
+fn inside<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = xml.split_once(&format!("<{tag}"))?.1;
+    Some(rest.split_once('>')?.1.split_once(&format!("</{tag}>"))?.0)
+}
+
+fn unescaped(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The words or the tempo over the note, as they would be typed.
+pub(crate) fn above(text: &str, note: usize, kind: Above) -> String {
+    let Some(found) = standing_above(text, note, kind).and_then(|r| text.get(r)) else { return String::new() };
+    let mut typed = inside(found, "words").map(unescaped).unwrap_or_default();
+    if kind == Above::Tempo
+        && let Some(beats) = inside(found, "per-minute")
+    {
+        typed = format!("{typed} {}", beats.trim()).trim().to_string();
+    }
+    typed
+}
+
+/// The `<direction>` for what was typed. A tempo is words, a number of quarter notes a
+/// minute, or both: "Allegro 120".
+fn above_xml(typed: &str, staff: u8, kind: Above) -> String {
+    let (mut words, mut beats) = (typed, None);
+    if kind == Above::Tempo {
+        let (head, last) = typed.rsplit_once(' ').unwrap_or(("", typed));
+        if let Some(number) = last.parse::<u16>().ok().filter(|n| (10..=600).contains(n)) {
+            (words, beats) = (head.trim(), Some(number));
+        }
+    }
+    let mut xml = String::from("<direction placement=\"above\">");
+    if !words.is_empty() {
+        let bold = if kind == Above::Tempo { " font-weight=\"bold\"" } else { "" };
+        xml.push_str(&format!("<direction-type><words{bold}>{}</words></direction-type>", craft_xml::esc(words)));
+    }
+    if let Some(n) = beats {
+        xml.push_str(&format!("<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{n}</per-minute></metronome></direction-type>"));
+    }
+    xml.push_str(&format!("<staff>{staff}</staff>"));
+    if let Some(n) = beats {
+        xml.push_str(&format!("<sound tempo=\"{n}\"/>"));
+    }
+    xml.push_str("</direction>");
+    xml
+}
+
+/// The text with `typed` over the note, in place of what stood there; nothing typed removes it.
+pub(crate) fn set_above(text: &str, note: usize, staff: u8, typed: &str, kind: Above) -> Option<String> {
+    let typed = typed.trim();
+    let new = (!typed.is_empty()).then(|| above_xml(typed, staff, kind));
+    let mut out = text.to_string();
+    match (standing_above(text, note, kind), new) {
+        (Some(range), Some(new)) => out.replace_range(range, &new),
+        // And the blank that led on to what follows.
+        (Some(range), None) => {
+            let rest = text.get(range.end..)?;
+            out.replace_range(range.start..range.end + rest.len() - rest.trim_start().len(), "");
+        }
+        (None, Some(new)) => out.insert_str(note, &format!("{new}\n      ")),
+        (None, None) => {}
+    }
+    Some(out)
+}

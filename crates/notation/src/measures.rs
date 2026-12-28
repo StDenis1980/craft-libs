@@ -1,9 +1,11 @@
-//! Adding and removing measures at the end of a score.
+//! Adding and removing measures.
 
 use std::ops::Range;
 
 use craft_xml::{Event, Options};
 
+use crate::clip::part_ways;
+use crate::signs::children;
 use crate::template::measure_rest;
 
 /// What the end of one part needs to know.
@@ -161,4 +163,155 @@ pub(crate) fn remove_last(text: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Where the value of the measure's number attribute is.
+fn number_of(measure: &str) -> Option<Range<usize>> {
+    let tag = measure.split('>').next()?;
+    let at = tag.find(" number=")? + " number=".len();
+    let quote = tag.get(at..)?.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+    Some(at + 1..at + 1 + tag.get(at + 1..)?.find(quote)?)
+}
+
+/// The measure's number attribute, moved by `by` if it is a whole number.
+fn renumbered(measure: &str, by: i64) -> String {
+    let mut out = measure.to_string();
+    let new = number_of(measure).and_then(|r| Some((measure.get(r.clone())?.parse::<i64>().ok()?.checked_add(by)?, r)));
+    if let Some((number, range)) = new {
+        out.replace_range(range, &number.to_string());
+    }
+    out
+}
+
+/// The `<attributes>` of a measure, in their order.
+fn attributes_of(measure: &str) -> Option<Vec<Range<usize>>> {
+    Some(children(measure)?.into_iter().filter(|c| c.0 == "attributes").map(|c| c.1).collect())
+}
+
+/// The divisions, length and staves in force at the end of the measure `index`.
+fn bar_at(text: &str, measures: &[Range<usize>], index: usize) -> Option<(u32, usize)> {
+    let (mut divisions, mut beats, mut beat_type, mut staves) = (1u64, 4u64, 4u64, 1usize);
+    for range in measures.get(..=index)? {
+        let measure = text.get(range.clone())?;
+        for block in attributes_of(measure)? {
+            let root = Options::default().parse(measure.get(block)?.as_bytes()).ok()?;
+            if let Some(d) = root.child_text("divisions") {
+                divisions = d.trim().parse().ok()?;
+            }
+            if let Some(s) = root.child_text("staves") {
+                staves = s.trim().parse().ok().filter(|s| (1..=16).contains(s))?;
+            }
+            if let Some(time) = root.child("time") {
+                beats = time.child_text("beats")?.split('+').map(|b| b.trim().parse::<u64>().ok()).sum::<Option<u64>>()?;
+                beat_type = time.child_text("beat-type")?.trim().parse().ok().filter(|t| *t > 0)?;
+            }
+        }
+    }
+    let length = u32::try_from(beats.checked_mul(divisions)?.checked_mul(4)? / beat_type).ok()?;
+    Some((length, staves))
+}
+
+/// The text with an empty measure before the measure `index` of every part.
+pub(crate) fn insert(text: &str, index: usize) -> Option<String> {
+    let mut out = text.to_string();
+    for measures in measure_ranges(text)?.iter().rev() {
+        let here = measures.get(index)?;
+        let mut old = text.get(here.clone())?.to_string();
+        let (length, staves) = bar_at(text, measures, index.saturating_sub(1))?;
+        let number = number_of(&old).and_then(|r| old.get(r)).unwrap_or_default().to_string();
+        // A score starts with its signatures, so they go to the new first measure.
+        let mut signatures = String::new();
+        if index == 0 {
+            for block in attributes_of(&old)?.into_iter().rev() {
+                signatures.insert_str(0, &format!("      {}\n", old.get(block.clone())?));
+                old.replace_range(block, "");
+            }
+        }
+        let mut new = format!("<measure number=\"{}\">\n{signatures}", craft_xml::esc(&number));
+        for staff in 1..=staves {
+            if staff > 1 {
+                new.push_str(&format!("      <backup><duration>{length}</duration></backup>\n"));
+            }
+            new.push_str(&measure_rest(length, staff, staves));
+        }
+        new.push_str("    </measure>\n    ");
+        // From the end back, so that the places before stay where they are.
+        for range in measures.iter().skip(index + 1).rev() {
+            let measure = renumbered(text.get(range.clone())?, 1);
+            out.replace_range(range.clone(), &measure);
+        }
+        let old = renumbered(&part_ways(&old, true, false)?, 1);
+        out.replace_range(here.clone(), &format!("{new}{old}"));
+        if let Some(before) = index.checked_sub(1).and_then(|i| measures.get(i)) {
+            let measure = part_ways(text.get(before.clone())?, false, true)?;
+            out.replace_range(before.clone(), &measure);
+        }
+    }
+    Some(out)
+}
+
+/// Why a measure stays.
+pub(crate) enum DeleteError {
+    Only,
+    Repeat,
+    Unwritable,
+}
+
+/// The text without the measure `index` of every part. A change of signature it held goes to
+/// the measure after it.
+pub(crate) fn delete(text: &str, index: usize) -> Result<String, DeleteError> {
+    use DeleteError::{Only, Repeat, Unwritable};
+    let mut out = text.to_string();
+    for measures in measure_ranges(text).ok_or(Unwritable)?.iter().rev() {
+        if measures.len() < 2 {
+            return Err(Only);
+        }
+        let range = measures.get(index).ok_or(Unwritable)?;
+        let gone = text.get(range.clone()).ok_or(Unwritable)?;
+        if gone.contains("<repeat") || gone.contains("<ending") {
+            return Err(Repeat);
+        }
+        for range in measures.iter().skip(index + 1).skip(1).rev() {
+            let measure = renumbered(text.get(range.clone()).ok_or(Unwritable)?, -1);
+            out.replace_range(range.clone(), &measure);
+        }
+        let before = index.checked_sub(1).and_then(|i| measures.get(i));
+        let mut end = range.end;
+        let start = before.map_or(range.start, |b| b.end);
+        match measures.get(index + 1) {
+            Some(next) => {
+                let mut measure = text.get(next.clone()).ok_or(Unwritable)?.to_string();
+                let carried: String =
+                    attributes_of(gone).ok_or(Unwritable)?.into_iter().filter_map(|b| gone.get(b)).map(|a| format!("\n      {a}")).collect();
+                let open = measure.find('>').ok_or(Unwritable)? + 1;
+                measure.insert_str(open, &carried);
+                let measure = renumbered(&part_ways(&measure, true, false).ok_or(Unwritable)?, -1);
+                out.replace_range(next.clone(), &measure);
+                if before.is_none() {
+                    end = next.start;
+                }
+                out.replace_range(start..end, "");
+            }
+            None => {
+                // The last one: its final barline goes to the new end.
+                let before = before.ok_or(Only)?;
+                let mut measure = part_ways(text.get(before.clone()).ok_or(Unwritable)?, false, true).ok_or(Unwritable)?;
+                let bar = last_barline(gone).and_then(|r| gone.get(r)).filter(|b| b.contains("light-heavy"));
+                if let Some(bar) = bar
+                    && last_barline(&measure).is_none()
+                {
+                    let at = measure.rfind("</measure>").ok_or(Unwritable)?;
+                    measure.insert_str(at, &format!("  {bar}\n    "));
+                }
+                out.replace_range(start..end, "");
+                out.replace_range(before.clone(), &measure);
+                continue;
+            }
+        }
+        if let Some(before) = before {
+            let measure = part_ways(text.get(before.clone()).ok_or(Unwritable)?, false, true).ok_or(Unwritable)?;
+            out.replace_range(before.clone(), &measure);
+        }
+    }
+    Ok(out)
 }
