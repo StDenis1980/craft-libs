@@ -172,6 +172,22 @@ impl NoteXml {
         self.children.insert(at, Child { lead, name: name.into(), xml });
     }
 
+    /// Writes these beams in place of the note's own, leaving a note that has them alone.
+    pub fn beam(&mut self, beams: &[(u8, &str)]) {
+        let wanted: Vec<String> = beams.iter().map(|(number, kind)| format!("<beam number=\"{number}\">{kind}</beam>")).collect();
+        if self.children.iter().filter(|c| c.name == "beam").map(|c| &c.xml).eq(wanted.iter()) {
+            return;
+        }
+        self.drop_all(&["beam"]);
+        let rank = |name: &str| ORDER.iter().position(|n| *n == name).unwrap_or(ORDER.len());
+        let at = self.children.iter().position(|c| rank(&c.name) > rank("beam")).unwrap_or(self.children.len());
+        let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+        for (i, xml) in wanted.into_iter().enumerate() {
+            self.children.insert(at + i, Child { lead: lead.clone(), name: "beam".into(), xml });
+        }
+        self.changed = true;
+    }
+
     pub fn set_dots(&mut self, dots: u8) {
         self.drop_all(&["dot"]);
         for _ in 0..dots {

@@ -36,7 +36,7 @@ mod words;
 mod xml;
 
 pub use clip::Clip;
-pub use edit::{EditError, Editor, MARKS, NoteRef, PitchChange};
+pub use edit::{EditError, Editor, LineKind, MARKS, NoteRef, PitchChange};
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use signs::CLEFS;

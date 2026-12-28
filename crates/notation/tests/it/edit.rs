@@ -619,3 +619,47 @@ fn bowing_trill_breath_and_rehearsal_marks_go_on_and_off() {
     editor.set_rehearsal(0, "").unwrap();
     assert!(editor.import().score.parts[0].measures[0].directions.is_empty());
 }
+
+#[test]
+fn an_octave_or_pedal_line_is_drawn_to_the_end_of_a_passage_and_taken_away() {
+    use craft_notation::{DirectionKind, LineKind};
+    let marks = |e: &Editor| -> Vec<(usize, DirectionKind)> {
+        let measures = e.import().score.parts[0].measures.iter().enumerate();
+        measures.flat_map(|(m, measure)| measure.directions.iter().map(move |d| (m, d.kind.clone()))).collect()
+    };
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.toggle_line(at(0, 0), 1, LineKind::OctaveUp).unwrap();
+    assert_eq!(marks(&editor), [(0, DirectionKind::OctaveShift(1)), (1, DirectionKind::OctaveShift(0))]);
+    assert!(editor.toggle_line(at(0, 2), 1, LineKind::OctaveDown).is_err(), "one stop would end both lines");
+    // A pedal may run under an octave line.
+    editor.toggle_line(at(0, 2), 0, LineKind::Pedal).unwrap();
+    editor.toggle_line(at(0, 2), 0, LineKind::Pedal).unwrap();
+    // The other octave replaces the one that starts here, the same one takes it away.
+    editor.toggle_line(at(0, 0), 0, LineKind::OctaveDown).unwrap();
+    assert_eq!(marks(&editor), [(0, DirectionKind::OctaveShift(-1)), (0, DirectionKind::OctaveShift(0))]);
+    editor.toggle_line(at(0, 0), 0, LineKind::OctaveDown).unwrap();
+    assert!(marks(&editor).is_empty(), "{}", text(&editor));
+}
+
+#[test]
+fn typed_eighths_are_beamed_by_the_beat_and_a_longer_note_breaks_the_beam() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let beams = |e: &Editor| -> Vec<String> {
+        let events = &e.import().score.parts[0].measures[1].events;
+        events.iter().map(|e| e.beams.iter().map(|b| b.kind.as_str()).collect::<Vec<_>>().join(",")).collect()
+    };
+    editor.set_length(at(1, 0), NoteValue::Eighth, 0).unwrap();
+    for note in 0..4 {
+        if note > 0 {
+            editor.set_length(at(1, note), NoteValue::Eighth, 0).unwrap();
+        }
+        editor.write(at(1, note), Step::C, None).unwrap();
+    }
+    // Four plain eighths fill half a bar of common time and share one beam.
+    assert_eq!(&beams(&editor)[..4], ["begin", "continue", "continue", "end"]);
+    editor.set_length(at(1, 0), NoteValue::N16, 0).unwrap();
+    // With a shorter note among them they are beamed beat by beat, and a rest breaks a beam.
+    assert_eq!(beams(&editor)[..5], ["", "", "", "begin", "end"]);
+    assert!(editor.undo().unwrap());
+    assert_eq!(&beams(&editor)[..4], ["begin", "continue", "continue", "end"]);
+}

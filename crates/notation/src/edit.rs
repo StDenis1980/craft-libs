@@ -4,6 +4,8 @@
 //! [`Editor`] keeps the file's text and rewrites only what an edit touches, child by child
 //! inside each `<note>`. A file saved without edits is byte for byte the file that was opened.
 
+mod beam;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -43,6 +45,27 @@ fn trim(history: &mut Vec<String>) {
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
 /// The articulations and the pause [`Editor::toggle_mark`] writes.
 pub const MARKS: [&str; 9] = ["staccato", "accent", "tenuto", "strong-accent", "fermata", "breath-mark", "trill-mark", "up-bow", "down-bow"];
+
+/// A line that runs over a stretch of notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// 8va: the notes are written an octave lower than they sound.
+    OctaveUp,
+    /// 8vb: the notes are written an octave higher than they sound.
+    OctaveDown,
+    Pedal,
+}
+
+impl LineKind {
+    /// The `type` that starts the line in MusicXML, which names where the writing moves.
+    fn word(self) -> &'static str {
+        match self {
+            Self::OctaveUp => "down",
+            Self::OctaveDown => "up",
+            Self::Pedal => "start",
+        }
+    }
+}
 
 /// in measure `measure` of part `part`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +146,8 @@ pub enum EditError {
     Transpose,
     #[error("a measure with a repeat or an ending cannot be removed")]
     RepeatMeasure,
+    #[error("a line already runs here")]
+    LineThere,
     #[error("a repeat already ends this measure")]
     RepeatBar,
 }
@@ -1225,7 +1250,7 @@ impl Editor {
             return self.apply(patches);
         }
         let next = line.iter().skip(here + 1).find(|n| !n.rest).ok_or(EditError::NothingToSlur)?;
-        let until = edit.note(next.measure, next.index)?.range.end;
+        let until = edit.note(next.measure, next.index + next.count.saturating_sub(1))?.range.end;
         let direction = |kind: &str| {
             format!(
                 "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><staff>{}</staff></direction>",
@@ -1234,6 +1259,71 @@ impl Editor {
         };
         let kind = if crescendo { "crescendo" } else { "diminuendo" };
         self.apply(vec![(from..from, format!("{}\n      ", direction(kind))), (until..until, format!("\n      {}", direction("stop")))])
+    }
+
+    /// Draws an octave line or a pedal line from the note to the last note of its voice in
+    /// measure `last` (or its own measure, when that is earlier). Where such a line starts
+    /// at the note, takes it away; an octave line of the other direction is replaced.
+    /// Pitches stay as they sound: under an octave line they are written an octave away.
+    pub fn toggle_line(&mut self, at: NoteRef, last: usize, kind: LineKind) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NoNote)?;
+        let chosen = edit.slot(at)?;
+        let start = line.get(here).ok_or(EditError::NoNote)?;
+        let from = edit.note(start.measure, start.index)?.range.start;
+        let tag = if kind == LineKind::Pedal { "pedal" } else { "octave-shift" };
+        let (opening, closing) = (format!("<{tag} type=\""), format!("<{tag} type=\"stop\""));
+        // The directions standing right before the note: one of them may start a line.
+        let mut before = self.text.get(..from).ok_or(EditError::NoNote)?.trim_end();
+        let mut standing = None;
+        while let Some(rest) = before.strip_suffix("</direction>") {
+            let Some(open) = rest.rfind("<direction>").into_iter().chain(rest.rfind("<direction ")).max() else { break };
+            let found = before.get(open..).ok_or(EditError::NoNote)?;
+            if found.contains(&opening) && !found.contains(&closing) {
+                standing = Some((open..before.len(), found.to_string()));
+                break;
+            }
+            before = before.get(..open).ok_or(EditError::NoNote)?.trim_end();
+        }
+        let end = line.iter().skip(here).take_while(|n| n.measure <= last.max(at.measure)).last().ok_or(EditError::NoNote)?;
+        let mut patches = Vec::new();
+        let mut same = false;
+        if let Some((range, found)) = standing {
+            same = kind == LineKind::Pedal || found.contains(&format!("{opening}{}\"", kind.word()));
+            // Its end is the next direction that stops such a line.
+            let rest = self.text.get(from..).ok_or(EditError::NoNote)?;
+            let stop = rest.find(&closing).and_then(|i| {
+                let lead = rest.get(..i)?;
+                let open = lead.rfind("<direction>").into_iter().chain(lead.rfind("<direction ")).max()?;
+                let close = i + rest.get(i..)?.find("</direction>")? + "</direction>".len();
+                Some(from + open..from + close)
+            });
+            patches.push((range, String::new()));
+            patches.extend(stop.map(|r| (r, String::new())));
+        }
+        let until = edit.note(end.measure, end.index + end.count.saturating_sub(1))?.range.end;
+        if !same {
+            // Another line of this family must not run here: one stop would end both.
+            let part_start = self.text.get(..from).and_then(|t| t.rfind("<part ")).unwrap_or(0);
+            let earlier = self.text.get(part_start..from).ok_or(EditError::NoNote)?;
+            let running = patches.is_empty()
+                && (earlier.rfind(&opening) != earlier.rfind(&closing) || self.text.get(from..until).is_some_and(|t| t.contains(&opening)));
+            if running {
+                return Err(EditError::LineThere);
+            }
+            let size = if kind == LineKind::Pedal { " line=\"yes\"" } else { " size=\"8\"" };
+            let placement = if kind == LineKind::OctaveUp { "above" } else { "below" };
+            let direction = |word: &str| {
+                format!(
+                    "<direction placement=\"{placement}\"><direction-type><{tag} type=\"{word}\"{size}/></direction-type><staff>{}</staff></direction>",
+                    chosen.staff
+                )
+            };
+            patches.push((from..from, format!("{}\n      ", direction(kind.word()))));
+            patches.push((until..until, format!("\n      {}", direction("stop"))));
+        }
+        self.apply(patches)
     }
 
     /// Puts a syllable of the first verse under the note; empty text takes it away. A
@@ -1364,7 +1454,19 @@ impl Editor {
             }
             text.replace_range(range, &with);
         }
+        let before = beam::rhythms(&self.import.score);
         let replaced = self.set_text(text)?;
+        // Measures whose rhythm this edit changed are beamed anew, in the same step.
+        let patches = beam::rebeam(&self.text, &self.import.score, &before);
+        if !patches.is_empty() {
+            let mut text = self.text.clone();
+            for (range, with) in patches.into_iter().rev() {
+                if text.get(range.clone()).is_some() {
+                    text.replace_range(range, &with);
+                }
+            }
+            self.set_text(text)?;
+        }
         self.undo.push(replaced);
         trim(&mut self.undo);
         self.redo.clear();
