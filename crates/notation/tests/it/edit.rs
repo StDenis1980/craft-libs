@@ -507,3 +507,27 @@ fn a_measure_goes_into_a_file_that_quotes_with_apostrophes() {
     let measures = &editor.import().score.parts[0].measures;
     assert_eq!(measures.iter().map(|m| m.number.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
 }
+
+#[test]
+fn title_composer_clef_and_pickup_can_be_changed_after_the_score_is_made() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.set_title("Spring & autumn").unwrap();
+    editor.set_composer("A. Nobody").unwrap();
+    assert_eq!(editor.import().score.title, "Spring & autumn");
+    assert_eq!(editor.import().score.composer, "A. Nobody");
+    editor.set_title("Winter").unwrap();
+    assert_eq!(editor.import().score.title, "Winter");
+
+    editor.set_clef(0, 1, 1, "F", 4).unwrap();
+    assert_eq!(editor.clef(0, 1, 1), Some(("F".to_string(), 4)));
+    assert_ne!(editor.clef(0, 0, 1), Some(("F".to_string(), 4)));
+
+    assert!(editor.set_pickup(1).is_err(), "the first measure has notes");
+    editor.insert_measure(0).unwrap();
+    editor.set_pickup(1).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    assert!(measures[0].implicit);
+    assert_eq!(measures.iter().map(|m| m.number.as_str()).collect::<Vec<_>>(), ["0", "1", "2"]);
+    editor.set_pickup(0).unwrap();
+    assert_eq!(editor.import().score.parts[0].measures[0].number, "1");
+}

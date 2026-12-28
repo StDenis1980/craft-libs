@@ -14,6 +14,7 @@ use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
 use crate::signs;
+use crate::signs::CLEFS;
 use crate::template::Instrument;
 use crate::words;
 use crate::xml::{self, NoteXml};
@@ -115,6 +116,8 @@ pub enum EditError {
     ClipTooLong,
     #[error("a score keeps at least one measure")]
     OnlyMeasure,
+    #[error("a pickup is made of an empty first measure, shorter than the meter")]
+    Pickup,
     #[error("a measure with a repeat or an ending cannot be removed")]
     RepeatMeasure,
 }
@@ -658,6 +661,60 @@ impl Editor {
             return Err(EditError::Encoding);
         }
         let text = measures::append(&self.text).ok_or(EditError::CannotAdd)?;
+        self.replace_all(text)
+    }
+
+    /// Makes the first measure a pickup of `beats` beats of the meter, or (0) a full one
+    /// again. It must have no notes yet.
+    pub fn set_pickup(&mut self, beats: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::set_pickup(&self.text, beats).ok_or(EditError::Pickup)?;
+        self.replace_all(text)
+    }
+
+    /// The sign and line of the clef of a staff at the start of a measure.
+    pub fn clef(&self, part: usize, measure: usize, staff: u8) -> Option<(String, u8)> {
+        signs::clef_at(&self.text, part, measure, staff)
+    }
+
+    /// Puts one of [`CLEFS`] on a staff from a measure on; the notes keep their pitches.
+    pub fn set_clef(&mut self, part: usize, measure: usize, staff: u8, sign: &str, line: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        if !CLEFS.contains(&(sign, line)) || staff == 0 || staff > staves.max(1) {
+            return Err(EditError::Unwritable);
+        }
+        let text = signs::set_clef(&self.text, part, measure, staff, staves, sign, line).ok_or(EditError::Unwritable)?;
+        self.replace_all(text)
+    }
+
+    /// Gives the score another title.
+    pub fn set_title(&mut self, title: &str) -> Result<(), EditError> {
+        self.set_heading(false, title)
+    }
+
+    /// Names another composer.
+    pub fn set_composer(&mut self, composer: &str) -> Result<(), EditError> {
+        self.set_heading(true, composer)
+    }
+
+    fn set_heading(&mut self, composer: bool, new: &str) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if new.len() > 500 || new.chars().any(char::is_control) {
+            return Err(EditError::Unwritable);
+        }
+        let score = &self.import.score;
+        let old = if composer { &score.composer } else { &score.title };
+        if old.trim() == new.trim() {
+            return Ok(());
+        }
+        let text = signs::set_heading(&self.text, composer, old, new).ok_or(EditError::Unwritable)?;
         self.replace_all(text)
     }
 

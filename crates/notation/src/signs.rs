@@ -417,3 +417,135 @@ pub(crate) fn set_above(text: &str, note: usize, staff: u8, typed: &str, kind: A
     }
     Some(out)
 }
+
+/// The clefs that can be put on a staff: sign and line.
+pub const CLEFS: [(&str, u8); 4] = [("G", 2), ("F", 4), ("C", 3), ("C", 4)];
+
+/// The staff a `<clef>` is for.
+fn clef_staff(clef: &str) -> u8 {
+    let tag = clef.split('>').next().unwrap_or_default();
+    let number = tag.split_once(" number=").and_then(|(_, rest)| rest.get(1..)).and_then(|r| r.split(['"', '\'']).next());
+    number.and_then(|n| n.parse().ok()).unwrap_or(1)
+}
+
+/// The clef in force on a staff at the start of measure `index` of a part.
+pub(crate) fn clef_at(text: &str, part: usize, index: usize, staff: u8) -> Option<(String, u8)> {
+    let measures = measure_ranges(text)?.into_iter().nth(part)?;
+    let mut found = None;
+    for (i, range) in measures.iter().take(index + 1).enumerate() {
+        let measure = text.get(range.clone())?;
+        for (name, range) in children(measure)? {
+            // A change further into the measure looked at comes after its start.
+            if i == index && name == "note" {
+                break;
+            }
+            if name != "attributes" {
+                continue;
+            }
+            let block = measure.get(range)?;
+            for (name, range) in children(block)? {
+                let clef = block.get(range)?;
+                if name == "clef" && clef_staff(clef) == staff {
+                    found = Some((value(clef, "sign")?.to_string(), value(clef, "line")?.parse().ok()?));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The text with the clef of a staff from measure `index` of a part on. Notes keep their
+/// pitches.
+pub(crate) fn set_clef(text: &str, part: usize, index: usize, staff: u8, staves: u8, sign: &str, line: u8) -> Option<String> {
+    let range = measure_ranges(text)?.into_iter().nth(part)?.into_iter().nth(index)?;
+    let measure = text.get(range.clone())?;
+    let number = if staves > 1 { format!(" number=\"{staff}\"") } else { String::new() };
+    let clef = format!("<clef{number}><sign>{sign}</sign><line>{line}</line></clef>");
+    let mut new = measure.to_string();
+    match opening(measure)? {
+        None => {
+            let first = children(measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+            let at = first.or_else(|| measure.rfind("</measure>"))?;
+            new.insert_str(at, &format!("<attributes>{clef}</attributes>\n      "));
+        }
+        Some(block_range) => {
+            let block = measure.get(block_range.clone())?;
+            let inside = children(block)?;
+            let old = inside.iter().find(|c| c.0 == "clef" && block.get(c.1.clone()).is_some_and(|x| clef_staff(x) == staff));
+            let mut edited = block.to_string();
+            match old {
+                Some(old) => edited.replace_range(old.1.clone(), &clef),
+                None => {
+                    const BEFORE: [&str; 8] = ["footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments"];
+                    let next = inside.iter().find(|c| !BEFORE.contains(&c.0.as_str()) && c.0 != "clef").map(|c| c.1.start);
+                    let at = next.or_else(|| block.rfind("</attributes>"))?;
+                    edited.insert_str(at, &clef);
+                }
+            }
+            new.replace_range(block_range, &edited);
+        }
+    }
+    let mut out = text.to_string();
+    out.replace_range(range, &new);
+    Some(out)
+}
+
+/// Where the text of the first `<tag …>` is.
+fn text_of(xml: &str, open: &str, close: &str) -> Option<Range<usize>> {
+    let at = xml.find(open)?;
+    let from = at + xml.get(at..)?.find('>')? + 1;
+    Some(from..from + xml.get(from..)?.find(close)?)
+}
+
+/// The score with another title or composer (`composer`). The words printed on the first
+/// page that were the old one change with it.
+pub(crate) fn set_heading(text: &str, composer: bool, old: &str, new: &str) -> Option<String> {
+    let new = craft_xml::esc(new.trim()).to_string();
+    let mut out = text.to_string();
+    let elements: &[(&str, &str)] = if composer {
+        &[("<creator type=\"composer\"", "</creator>"), ("<creator type='composer'", "</creator>")]
+    } else {
+        &[("<work-title", "</work-title>"), ("<movement-title", "</movement-title>")]
+    };
+    let mut found = false;
+    for (open, close) in elements {
+        if let Some(range) = text_of(&out, open, close) {
+            out.replace_range(range, &new);
+            found = true;
+        }
+    }
+    if !found && !new.is_empty() {
+        // Before the first of what the format puts after it.
+        let root = out.find("<score-partwise")?;
+        let body = root + out.get(root..)?.find('>')? + 1;
+        let first = |tags: &[&str]| tags.iter().filter_map(|t| out.find(t)).min();
+        if composer {
+            let creator = format!("<creator type=\"composer\">{new}</creator>");
+            match text_of(&out, "<identification", "</identification>") {
+                Some(range) => out.insert_str(range.start, &creator),
+                None => {
+                    let at = first(&["<defaults", "<credit", "<part-list"])?;
+                    out.insert_str(at, &format!("<identification>{creator}</identification>\n  "));
+                }
+            }
+        } else {
+            match text_of(&out, "<work>", "</work>") {
+                Some(range) => out.insert_str(range.end, &format!("<work-title>{new}</work-title>")),
+                None => out.insert_str(body, &format!("\n  <work><work-title>{new}</work-title></work>")),
+            }
+        }
+    }
+    let old = old.trim();
+    if !old.is_empty() {
+        let mut from = 0;
+        while let Some(range) = out.get(from..).and_then(|x| text_of(x, "<credit-words", "</credit-words>")) {
+            let range = range.start + from..range.end + from;
+            from = range.end;
+            if out.get(range.clone()).is_some_and(|words| unescaped(words).trim() == old) {
+                from = range.start + new.len();
+                out.replace_range(range, &new);
+            }
+        }
+    }
+    Some(out)
+}

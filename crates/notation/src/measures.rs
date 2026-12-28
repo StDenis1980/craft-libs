@@ -315,3 +315,72 @@ pub(crate) fn delete(text: &str, index: usize) -> Result<String, DeleteError> {
     }
     Ok(out)
 }
+
+/// The text with the first measure `count` beats long, as a pickup before the first full
+/// one; 0 makes it a full measure again. Only a first measure without notes changes.
+pub(crate) fn set_pickup(text: &str, count: u8) -> Option<String> {
+    let mut out = text.to_string();
+    for measures in measure_ranges(text)?.iter().rev() {
+        let first = measures.first()?;
+        let measure = text.get(first.clone())?;
+        if measure.contains("<pitch") || measure.contains("<unpitched") {
+            return None;
+        }
+        let (full, staves) = bar_at(text, measures, 0)?;
+        let beat = beat_at(measure)?;
+        let length = match u32::from(count) {
+            0 => full,
+            count => beat.checked_mul(count).filter(|l| *l < full)?,
+        };
+        let tag_end = measure.find('>')?;
+        let was = measure.get(..tag_end)?.contains(" implicit=");
+        let mut new = measure.to_string();
+        let music = children(measure)?.into_iter().filter(|c| matches!(c.0.as_str(), "note" | "backup" | "forward"));
+        let found: Vec<Range<usize>> = music.map(|c| c.1).collect();
+        let at = found.first().map(|r| r.start)?;
+        for range in found.iter().rev() {
+            new.replace_range(range.clone(), "");
+        }
+        let mut rests = String::new();
+        for staff in 1..=staves {
+            if staff > 1 {
+                rests.push_str(&format!("<backup><duration>{length}</duration></backup>\n      "));
+            }
+            rests.push_str(measure_rest(length, staff, staves).trim());
+            rests.push_str("\n      ");
+        }
+        new.insert_str(at, rests.trim_end());
+        // A pickup is measure 0, and the counting starts after it.
+        let pickup = count > 0;
+        if pickup != was {
+            let shift = if pickup { -1 } else { 1 };
+            new = renumbered(&new, shift);
+            match pickup {
+                true => new.insert_str(new.find('>')?, " implicit=\"yes\""),
+                false => new = new.replacen(" implicit=\"yes\"", "", 1),
+            }
+            for range in measures.iter().skip(1).rev() {
+                let later = renumbered(text.get(range.clone())?, shift);
+                out.replace_range(range.clone(), &later);
+            }
+        }
+        out.replace_range(first.clone(), &new);
+    }
+    Some(out)
+}
+
+/// The length of one beat of the meter the first measure states, in its divisions.
+fn beat_at(measure: &str) -> Option<u32> {
+    let (mut divisions, mut beat_type) = (1u32, 4u32);
+    for block in attributes_of(measure)? {
+        let root = Options::default().parse(measure.get(block)?.as_bytes()).ok()?;
+        if let Some(d) = root.child_text("divisions") {
+            divisions = d.trim().parse().ok()?;
+        }
+        if let Some(time) = root.child("time") {
+            beat_type = time.child_text("beat-type")?.trim().parse().ok().filter(|t| *t > 0)?;
+        }
+    }
+    let ticks = divisions.checked_mul(4)?;
+    (ticks % beat_type == 0).then(|| ticks / beat_type)
+}
