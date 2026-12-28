@@ -322,11 +322,12 @@ fn without(xml: &str, names: &[&str]) -> Option<String> {
     Some(out)
 }
 
-/// Words over a note, or the tempo mark there.
+/// Words over a note, the tempo mark or the rehearsal mark there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Above {
     Words,
     Tempo,
+    Rehearsal,
 }
 
 /// Where the direction of that kind stands among those right before the note.
@@ -345,6 +346,7 @@ fn standing_above(text: &str, note: usize, kind: Above) -> Option<Range<usize>> 
         if match kind {
             Above::Tempo => tempo,
             Above::Words => words && !tempo,
+            Above::Rehearsal => found.contains("<rehearsal"),
         } {
             return Some(start..end);
         }
@@ -365,7 +367,8 @@ fn unescaped(text: &str) -> String {
 /// The words or the tempo over the note, as they would be typed.
 pub(crate) fn above(text: &str, note: usize, kind: Above) -> String {
     let Some(found) = standing_above(text, note, kind).and_then(|r| text.get(r)) else { return String::new() };
-    let mut typed = inside(found, "words").map(unescaped).unwrap_or_default();
+    let tag = if kind == Above::Rehearsal { "rehearsal" } else { "words" };
+    let mut typed = inside(found, tag).map(unescaped).unwrap_or_default();
     if kind == Above::Tempo
         && let Some(beats) = inside(found, "per-minute")
     {
@@ -385,7 +388,9 @@ fn above_xml(typed: &str, staff: u8, kind: Above) -> String {
         }
     }
     let mut xml = String::from("<direction placement=\"above\">");
-    if !words.is_empty() {
+    if kind == Above::Rehearsal {
+        xml.push_str(&format!("<direction-type><rehearsal>{}</rehearsal></direction-type>", craft_xml::esc(words)));
+    } else if !words.is_empty() {
         let bold = if kind == Above::Tempo { " font-weight=\"bold\"" } else { "" };
         xml.push_str(&format!("<direction-type><words{bold}>{}</words></direction-type>", craft_xml::esc(words)));
     }

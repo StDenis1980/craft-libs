@@ -229,7 +229,7 @@ impl NoteXml {
             for child in self.children.iter_mut().filter(|c| c.name == "notations") {
                 let Some(groups) = elements(&child.xml, 1) else { continue };
                 // From the end, so that the ranges before stay where they are.
-                for (_, group) in groups.iter().rev().filter(|g| g.0 == "articulations") {
+                for (_, group) in groups.iter().rev().filter(|g| g.0 == mark_group(mark)) {
                     let inner = child.xml.get(group.clone()).unwrap_or_default().to_string();
                     let Some(marks) = elements(&inner, 1) else { continue };
                     let mut left = inner.clone();
@@ -479,4 +479,13 @@ pub(crate) fn rescale(text: &str, part: usize, by: u64) -> Option<String> {
         out.replace_range(range, &old.checked_mul(i64::try_from(by).ok()?)?.to_string());
     }
     Some(out)
+}
+
+/// The element of `<notations>` a mark is written in.
+pub(crate) fn mark_group(mark: &str) -> &'static str {
+    match mark {
+        "trill-mark" => "ornaments",
+        "up-bow" | "down-bow" => "technical",
+        _ => "articulations",
+    }
 }

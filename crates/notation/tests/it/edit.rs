@@ -602,3 +602,20 @@ fn endings_go_over_the_passage_and_come_off_again() {
     assert!(!String::from_utf8(before).unwrap().contains("barline"));
     assert!(!String::from_utf8(editor.save().unwrap()).unwrap().contains("barline"));
 }
+
+#[test]
+fn bowing_trill_breath_and_rehearsal_marks_go_on_and_off() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    let note = NoteRef { part: 0, measure: 0, note: 0 };
+    for mark in ["breath-mark", "trill-mark", "up-bow", "down-bow"] {
+        editor.toggle_mark(note, mark).unwrap();
+        assert!(editor.import().score.parts[0].measures[0].events[0].articulations.iter().any(|a| a == mark), "{mark}");
+        editor.toggle_mark(note, mark).unwrap();
+        assert!(editor.import().score.parts[0].measures[0].events[0].articulations.is_empty(), "{mark}");
+    }
+    editor.set_rehearsal(0, "A").unwrap();
+    assert_eq!(editor.rehearsal(0), "A");
+    editor.set_rehearsal(0, "").unwrap();
+    assert!(editor.import().score.parts[0].measures[0].directions.is_empty());
+}

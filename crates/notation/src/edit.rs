@@ -42,7 +42,7 @@ fn trim(history: &mut Vec<String>) {
 
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
 /// The articulations and the pause [`Editor::toggle_mark`] writes.
-pub const MARKS: [&str; 5] = ["staccato", "accent", "tenuto", "strong-accent", "fermata"];
+pub const MARKS: [&str; 9] = ["staccato", "accent", "tenuto", "strong-accent", "fermata", "breath-mark", "trill-mark", "up-bow", "down-bow"];
 
 /// in measure `measure` of part `part`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -860,6 +860,17 @@ impl Editor {
         self.set_above(at, typed, signs::Above::Tempo)
     }
 
+    /// Boxes a rehearsal mark over the start of the measure, on the top part, where every
+    /// player's sheet takes it from; empty text removes it.
+    pub fn set_rehearsal(&mut self, measure: usize, typed: &str) -> Result<(), EditError> {
+        self.set_above(NoteRef { part: 0, measure, note: 0 }, typed, signs::Above::Rehearsal)
+    }
+
+    /// The rehearsal mark at the measure, or nothing.
+    pub fn rehearsal(&self, measure: usize) -> String {
+        self.above(NoteRef { part: 0, measure, note: 0 }, signs::Above::Rehearsal)
+    }
+
     /// The words over the note, or nothing.
     pub fn text_above(&self, at: NoteRef) -> String {
         self.above(at, signs::Above::Words)
@@ -913,7 +924,8 @@ impl Editor {
         } else if mark == "fermata" {
             edit.note(at.measure, first)?.notate("<fermata/>".into());
         } else {
-            edit.note(at.measure, first)?.notate(format!("<articulations><{mark}/></articulations>"));
+            let group = xml::mark_group(mark);
+            edit.note(at.measure, first)?.notate(format!("<{group}><{mark}/></{group}>"));
         }
         let edits = edit.finish();
         self.apply(edits)
