@@ -120,7 +120,10 @@ pub fn space(score: &Score, index: usize) -> Spacing {
             ChangeKind::Meter { beats, beat_type } => new_meter(&part.measures, index, beats, *beat_type),
             _ => false,
         });
-        lead = lead.max(if index == 0 { 0.0 } else { f32::from(keys) + if meter { 2.5 } else { 0.0 } });
+        // The heavy line and dots that open a repeat stand before the first note.
+        let repeat = measure.barlines.iter().any(|b| b.location == "left" && b.repeat.is_some());
+        let repeat = if repeat { 1.8 } else { 0.0 };
+        lead = lead.max(repeat + if index == 0 { 0.0 } else { f32::from(keys) + if meter { 2.5 } else { 0.0 } });
     }
     let onsets: Vec<Time> = marks.keys().copied().collect();
     let mut columns = BTreeMap::new();

@@ -647,3 +647,12 @@ fn a_key_that_changes_with_the_line_is_announced_and_then_starts_the_line() {
     // where the two sharps of the old key are not repeated.
     assert_eq!((flats.len(), sharps.len()), (2, 2), "{flats:?} {sharps:?}");
 }
+
+#[test]
+fn the_dots_that_open_a_repeat_do_not_lie_on_the_first_note() {
+    let repeat = r#"<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>"#;
+    let pages = pages_of(&(repeat.to_owned() + &note("", "B", 1024, "quarter")), 2);
+    let head = glyphs(&pages, BLACK_HEAD)[0].0;
+    let dot = glyphs(&pages, '\u{E044}')[0].0;
+    assert!(head - dot > 1.0, "{head} {dot}");
+}
