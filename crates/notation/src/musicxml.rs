@@ -519,6 +519,7 @@ fn read_part(el: &El, name: String, log: &mut Log) -> Result<Part, Error> {
     let mut cursor = Cursor { divisions: 1, position: Time::ZERO };
     for child in el.children("measure") {
         let mut measure = Measure {
+            width: child.attr("width").and_then(|w| w.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.0).map(|w| w / 10.0),
             number: child.attr("number").unwrap_or_default().to_string(),
             implicit: child.attr("implicit") == Some("yes"),
             ..Measure::default()

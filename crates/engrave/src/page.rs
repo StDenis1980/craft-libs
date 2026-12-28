@@ -1147,6 +1147,13 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether the file's own layout gave these measures (nearly) a whole line.
+    fn filled_in_file(&self, measures: &[usize], number: usize) -> bool {
+        let Some(part) = self.score.parts.first() else { return false };
+        let widths: Option<Vec<f32>> = measures.iter().map(|&i| part.measures.get(i)?.width).collect();
+        widths.is_some_and(|w| w.iter().sum::<f32>() >= 0.9 * (self.right() - self.left(number)))
+    }
+
     /// One line of music: `line.measures` justified across the page.
     fn system(&self, line: Line, carry: &mut Carry, sheet: &mut Sheet) {
         let mut x = self.left(line.number) + self.prefix(carry, line.number == 0);
@@ -1159,7 +1166,7 @@ impl Layout<'_> {
         let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full, and its
         // staves stop where its music does.
-        let (stretch, end) = if line.justify || notes > free * 0.5 {
+        let (stretch, end) = if line.justify || notes > free * 0.5 || self.filled_in_file(line.measures, line.number) {
             (free / notes.max(1.0), self.right())
         } else {
             (1.0, (x + leads + notes + announced).min(self.right()))

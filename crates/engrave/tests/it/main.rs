@@ -536,3 +536,19 @@ fn a_long_foot_line_is_made_to_fit_the_page() {
         .unwrap();
     assert!(size * 0.45 * (text.len() as f32) < options.width, "size {size}");
 }
+
+#[test]
+fn a_last_line_the_file_filled_reaches_the_margin() {
+    let options = Options::default();
+    let reach = |width: &str| {
+        let xml = format!(
+            r#"<score-partwise><part-list><score-part id="P1"><part-name/></score-part></part-list><part id="P1"><measure number="1" {width}><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>"#
+        );
+        let score = import_musicxml(xml.as_bytes()).unwrap().score;
+        let pages = engrave(&score, &options).unwrap();
+        pages[0].items.iter().filter_map(|i| if let Item::Line { x2, .. } = i { Some(*x2) } else { None }).fold(0.0, f32::max)
+    };
+    let margin = options.width - options.margin;
+    assert!((reach(r#"width="10000""#) - margin).abs() < 1.0);
+    assert!(reach(r#"width="100""#) < margin / 2.0);
+}
