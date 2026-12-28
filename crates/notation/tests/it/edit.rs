@@ -541,11 +541,11 @@ fn a_transposed_score_keeps_its_spelling_and_comes_back() {
     };
     let before = pitches(&editor);
     // G major up a tone is A major: the F♯ implied there becomes a G♯, the written F♮ a G♮.
-    editor.transpose(2).unwrap();
+    editor.transpose(2, None).unwrap();
     let after = pitches(&editor);
     assert!(after.iter().zip(&before).all(|(a, b)| midi(a) == midi(b) + 2.0));
     assert_eq!(after[0].step, craft_notation::Step::G);
-    editor.transpose(-2).unwrap();
+    editor.transpose(-2, None).unwrap();
     assert_eq!(pitches(&editor), before);
 }
 
@@ -553,4 +553,25 @@ fn midi(p: &craft_notation::Pitch) -> f32 {
     use craft_notation::Step::{A, B, C, D, E, F, G};
     let natural = [(C, 0.0), (D, 2.0), (E, 4.0), (F, 5.0), (G, 7.0), (A, 9.0), (B, 11.0)];
     f32::from(p.octave) * 12.0 + natural.iter().find(|n| n.0 == p.step).map_or(0.0, |n| n.1) + p.alter
+}
+
+#[test]
+fn one_part_is_transposed_alone() {
+    let part = |id: &str| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part>"#
+        )
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1"),
+        part("P2")
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    editor.transpose(2, Some(1)).unwrap();
+    let text = String::from_utf8(editor.save().unwrap()).unwrap();
+    let (first, second) = text.split_once(r#"<part id="P2">"#).unwrap();
+    assert!(first.contains("<step>C</step>") && first.contains("<fifths>0</fifths>"));
+    assert!(second.contains("<step>D</step>") && second.contains("<fifths>2</fifths>"));
+    assert!(editor.transpose(2, Some(2)).is_err());
 }

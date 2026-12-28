@@ -1,4 +1,4 @@
-//! Moving a whole score up or down, spelled as the new keys spell it.
+//! Moving a score, or one of its parts, up or down, spelled as the new keys spell it.
 
 use std::ops::Range;
 
@@ -116,10 +116,14 @@ fn note(element: &str, by: Interval) -> Option<String> {
     each(&out, "stem", |_| Some(String::new()))
 }
 
-/// The text with every part moved `semitones` up (or down).
-pub(crate) fn transpose(text: &str, semitones: i8) -> Option<String> {
+/// The text with every part, or only the part `only`, moved `semitones` up (or down).
+pub(crate) fn transpose(text: &str, semitones: i8, only: Option<usize>) -> Option<String> {
     let mut out = text.to_string();
-    for measures in measure_ranges(text)?.iter().rev() {
+    let parts = measure_ranges(text)?;
+    if only.is_some_and(|part| part >= parts.len()) {
+        return None;
+    }
+    for (_, measures) in parts.iter().enumerate().rev().filter(|(part, _)| only.is_none_or(|o| o == *part)) {
         let keys: Vec<i32> = measures.iter().filter_map(|m| read(text.get(m.clone())?, "fifths")).collect();
         // A part that states no key is in C.
         let (low, high) = (keys.iter().min().copied().unwrap_or(0), keys.iter().max().copied().unwrap_or(0));

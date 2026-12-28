@@ -721,15 +721,16 @@ impl Editor {
         self.replace_all(text)
     }
 
-    /// Moves every note, key and chord symbol of the score by `semitones`, as one step.
-    pub fn transpose(&mut self, semitones: i8) -> Result<(), EditError> {
+    /// Moves every note, key and chord symbol of the score, or of the part `part` alone, by
+    /// `semitones`, as one step.
+    pub fn transpose(&mut self, semitones: i8, part: Option<usize>) -> Result<(), EditError> {
         if !self.editable {
             return Err(EditError::Encoding);
         }
         if semitones == 0 {
             return Ok(());
         }
-        let text = Some(semitones).filter(|n| (-24..=24).contains(n)).and_then(|n| transpose::transpose(&self.text, n));
+        let text = Some(semitones).filter(|n| (-24..=24).contains(n)).and_then(|n| transpose::transpose(&self.text, n, part));
         self.replace_all(text.ok_or(EditError::Transpose)?)
     }
 
