@@ -39,6 +39,7 @@ struct Open {
 #[derive(Clone, Copy)]
 struct Mark {
     x: f32,
+    system: usize,
     top: f32,
     bottom: f32,
 }
@@ -587,7 +588,7 @@ impl Layout<'_> {
             if a.event.arpeggio {
                 arpeggio(a, &mut sheet.items);
             }
-            let mark = a.marks.map(|(top, bottom)| Mark { x: a.outer.x, top, bottom });
+            let mark = a.marks.map(|(top, bottom)| Mark { x: a.outer.x, system: slot.system, top, bottom });
             let same_voice = |key: &(usize, String, u8)| key.0 == part && key.1 == a.event.voice;
             if let Some(mark) = mark {
                 carry.slurs.iter_mut().filter(|(key, _)| same_voice(key)).for_each(|(_, (_, marks))| marks.push(mark));
@@ -602,7 +603,11 @@ impl Layout<'_> {
                     if from.system == slot.system {
                         sheet.items.push(slur_past(from.point, a.outer, &marks));
                     } else {
-                        curve(from, a.outer, slot.system, bounds, &mut sheet.items, &mut sheet.earlier);
+                        // Each half runs level with its note, past the marks of its own line.
+                        let of = |system: usize| marks.iter().copied().filter(|m| m.system == system).collect::<Vec<_>>();
+                        let open = |x: f32, at: Point| Point { x, ..at };
+                        sheet.earlier.push(slur_past(from.point, open(bounds.1, from.point), &of(from.system)));
+                        sheet.items.push(slur_past(open(bounds.0, a.outer), a.outer, &of(slot.system)));
                     }
                 }
             }

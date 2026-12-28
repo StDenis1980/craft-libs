@@ -477,3 +477,35 @@ fn jazz_slides_stand_beside_their_head_and_a_shake_over_it() {
     assert!(scoop.0 < head.0 && fall.0 > head.0, "{scoop:?} {head:?} {fall:?}");
     assert!(shake.1 < head.1 - 1.0, "{shake:?} {head:?}");
 }
+
+#[test]
+fn a_slur_broken_over_two_lines_goes_over_the_fermatas_of_both() {
+    let high = |notations: &str| {
+        note("", "E", 512, "half").replace("<octave>4", "<octave>5").replace("</note>", &format!("<notations>{notations}</notations></note>"))
+    };
+    let new_line = r#"<print new-system="yes"/>"#;
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>256</divisions></attributes>{}{}</measure><measure number="2">{new_line}{}{}</measure></part></score-partwise>"#,
+        high(r#"<slur type="start" number="1"/>"#),
+        high("<fermata/>"),
+        high("<fermata/>"),
+        high(r#"<slur type="stop" number="1"/>"#),
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let curves: Vec<_> = pages[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Curve { x1, y1, x2, y2, height } => Some((*x1, *y1, *x2, *y2, *height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(curves.len(), 2);
+    for (x, y) in glyphs(&pages, '\u{E4C0}') {
+        // The half of the slur on this fermata's line.
+        let (x1, y1, x2, y2, height) = *curves.iter().min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs())).unwrap();
+        let t = (x + 0.6 - x1) / (x2 - x1);
+        let at = y1 + (y2 - y1) * t * t * (3.0 - 2.0 * t) + 3.0 * t * (1.0 - t) * height;
+        assert!(at < y - 1.1, "slur at {at}, fermata {y}");
+    }
+}
