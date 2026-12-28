@@ -253,7 +253,8 @@ fn under(drawn: &[Item], x: f32, y: f32, width: f32, rise: f32, (top, floor): (f
         .iter()
         .filter(|i| matches!(i, Item::Glyph { .. } | Item::Text { .. }))
         .map(covers)
-        .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && b.1 < floor)
+        // A sign on the top lines of the staff below belongs to that staff.
+        .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && f32::midpoint(b.1, b.3) < floor - 1.5)
         .fold(y - rise - 0.2, |low, b| low.max(b.3));
     (lowest + rise + 0.2).min(y + FAR)
 }

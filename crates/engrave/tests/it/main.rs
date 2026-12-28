@@ -656,3 +656,27 @@ fn the_dots_that_open_a_repeat_do_not_lie_on_the_first_note() {
     let dot = glyphs(&pages, '\u{E044}')[0].0;
     assert!(head - dot > 1.0, "{head} {dot}");
 }
+
+#[test]
+fn a_hairpin_stays_with_its_staff_over_a_high_note_of_the_one_below() {
+    let wedge = |kind: &str| format!(r#"<direction placement="below"><direction-type><wedge type="{kind}"/></direction-type></direction>"#);
+    let pitched = |octave: &str, step: &str| note("", step, 1024, "whole").replace("<octave>4", octave);
+    let part = |id: &str, body: String| {
+        format!(r#"<part id="{id}"><measure number="1"><attributes><divisions>256</divisions></attributes>{body}</measure></part>"#)
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", wedge("crescendo") + &pitched("<octave>5", "C") + &wedge("stop")),
+        part("P2", pitched("<octave>5", "F"))
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let mut heads = glyphs(&pages, '\u{E0A2}');
+    heads.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let lines = pages[0].items.iter().filter_map(|i| match i {
+        Item::Line { y1, y2, .. } if y1 != y2 && (y1 - y2).abs() < 1.5 => Some(y1.max(*y2)),
+        _ => None,
+    });
+    let lowest = lines.fold(f32::MIN, f32::max);
+    // The lower staff's note sits on its top line; the hairpin ends well above it.
+    assert!(lowest > f32::MIN && lowest < heads[1].1 - 1.8, "{lowest} {heads:?}");
+}
