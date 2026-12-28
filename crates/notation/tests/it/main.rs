@@ -446,3 +446,54 @@ fn concert_pitch_moves_only_the_transposing_parts_and_leaves_the_score() {
     assert_eq!((step(&sounding, 0), step(&sounding, 1)), (Step::C, Step::D));
     assert_eq!(step(&editor.import().score, 0), Step::D);
 }
+
+#[test]
+fn a_check_finds_what_a_player_would_stop_at_and_nothing_else() {
+    use craft_notation::{Finding, check, usual_range};
+    let note = |step: &str, octave: u8, extra: &str| {
+        format!("<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>2</duration>{extra}</note>")
+    };
+    let score = |bars: &[String]| {
+        let measures: String = bars
+            .iter()
+            .enumerate()
+            .map(|(i, notes)| {
+                let start = if i == 0 {
+                    "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+                } else {
+                    ""
+                };
+                format!("<measure number=\"{}\">{start}{notes}</measure>", i + 1)
+            })
+            .collect();
+        let xml = format!(
+            "<score-partwise><part-list><score-part id=\"P1\"><part-name>Solo</part-name><midi-instrument id=\"I\"><midi-program>74</midi-program></midi-instrument></score-part></part-list><part id=\"P1\">{measures}</part></score-partwise>"
+        );
+        craft_notation::import_musicxml(xml.as_bytes()).unwrap().score
+    };
+    let tie = |kind: &str| format!("<tie type=\"{kind}\"/>");
+    let slur = |kind: &str| format!("<notations><slur type=\"{kind}\"/></notations>");
+    let clean = score(&[
+        format!("{}{}", note("C", 5, &slur("start")), note("D", 5, &tie("start"))),
+        format!("{}{}", note("D", 5, &tie("stop")), note("E", 5, &slur("stop"))),
+    ]);
+    assert_eq!(check(&clean, |_, p| usual_range(p)), Vec::new());
+
+    let poor = score(&[
+        // Below a flute, and a tie that goes to another pitch.
+        format!("{}{}", note("C", 3, ""), note("D", 5, &tie("start"))),
+        format!("{}{}", note("E", 5, &slur("start")), note("F", 5, "")),
+        "<note><rest/><duration>4</duration></note>".to_string(),
+        note("G", 5, ""),
+    ]);
+    let found = check(&poor, |_, p| usual_range(p));
+    let has = |wanted: fn(&Finding) -> bool| found.iter().any(wanted);
+    assert!(has(|f| matches!(f, Finding::OutOfRange { note, .. } if note.measure == 0)), "{found:?}");
+    assert!(has(|f| matches!(f, Finding::Tie { note } if note.measure == 0)), "{found:?}");
+    assert!(has(|f| matches!(f, Finding::Slur { note } if note.measure == 1)), "{found:?}");
+    assert!(has(|f| matches!(f, Finding::Silent { first: 2, last: 2 })), "{found:?}");
+    assert!(has(|f| matches!(f, Finding::Length { measure: 3, .. })), "{found:?}");
+    assert_eq!(found.len(), 5, "{found:?}");
+    // A range given by hand takes the place of the usual one.
+    assert!(!check(&poor, |_, _| Some((0, 127))).iter().any(|f| matches!(f, Finding::OutOfRange { .. })));
+}

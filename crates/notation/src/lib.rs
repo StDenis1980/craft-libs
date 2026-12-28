@@ -22,6 +22,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod check;
 mod clip;
 mod edit;
 mod measures;
@@ -36,6 +37,7 @@ mod transpose;
 mod words;
 mod xml;
 
+pub use check::{Finding, check, usual_range};
 pub use clip::Clip;
 pub use edit::{EditError, Editor, LineKind, MARKS, NoteRef, PitchChange};
 pub use model::*;

@@ -38,6 +38,9 @@ pub struct Part {
     /// The file asks for the name, or the short name, not to be printed.
     pub name_hidden: bool,
     pub abbreviation_hidden: bool,
+    /// The General MIDI program (from 1) the file plays the part with, which tells the
+    /// instrument apart whatever its name.
+    pub program: Option<u8>,
     /// Number of staves, at least 1 (a piano has 2).
     pub staves: u8,
     pub measures: Vec<Measure>,

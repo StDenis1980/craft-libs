@@ -12,6 +12,7 @@
 struct ReadmeExamples;
 
 mod chord;
+mod clash;
 mod glyph;
 mod measure;
 mod notes;
@@ -23,6 +24,7 @@ mod svg;
 #[cfg(feature = "pdf")]
 pub use pdf::{PdfError, PdfFonts, to_pdf};
 
+pub use clash::crowded;
 pub use svg::{SvgOptions, to_svg};
 
 use craft_notation::{NoteRef, Score};

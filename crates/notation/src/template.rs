@@ -56,7 +56,40 @@ pub const INSTRUMENTS: [Instrument; 16] = [
     transposing(instrument("bass-guitar", "Bass Guitar", 34, BASS), (0, 0, -1), 0),
 ];
 
+/// The written notes an instrument can be expected to play, as MIDI numbers (middle C is 60):
+/// a player's ordinary range, not the outer limit.
+const RANGES: [(&str, u8, u8); 16] = [
+    ("piano", 21, 108),
+    ("voice", 48, 84),
+    ("flute", 60, 98),
+    ("oboe", 58, 93),
+    ("clarinet", 52, 96),
+    ("alto-sax", 58, 90),
+    ("tenor-sax", 58, 90),
+    ("trumpet", 54, 86),
+    ("horn", 41, 84),
+    ("trombone", 40, 77),
+    ("violin", 55, 105),
+    ("viola", 48, 88),
+    ("cello", 36, 84),
+    ("double-bass", 40, 67),
+    // Written with an eight under the clef, so the notes are those that sound.
+    ("guitar", 40, 83),
+    ("bass-guitar", 40, 67),
+];
+
 impl Instrument {
+    /// The usual lowest and highest written note, as MIDI numbers.
+    pub fn range(&self) -> Option<(u8, u8)> {
+        RANGES.iter().find(|r| r.0 == self.id).map(|r| (r.1, r.2))
+    }
+
+    /// The instrument a part is for, by its MIDI program or else its English name.
+    pub fn of(part: &crate::Part) -> Option<&'static Instrument> {
+        let by_program = part.program.and_then(|p| INSTRUMENTS.iter().find(|i| i.program == p));
+        by_program.or_else(|| INSTRUMENTS.iter().find(|i| i.name.eq_ignore_ascii_case(part.name.trim())))
+    }
+
     pub(crate) fn staves(&self) -> usize {
         self.clefs.len()
     }

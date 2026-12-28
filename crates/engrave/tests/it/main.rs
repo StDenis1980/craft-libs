@@ -702,3 +702,18 @@ fn staves_move_apart_for_notes_far_on_ledger_lines() {
     // Low above high: the usual distance would print one over the other.
     assert!(apart(3, 6) > 1.0, "{}", apart(3, 6));
 }
+
+#[test]
+fn lettering_that_lies_on_lettering_is_found() {
+    let plain = engrave(&score(&note("", "C", 4, "whole"), 1), &Options::default()).unwrap();
+    assert_eq!(craft_engrave::crowded(&plain), Vec::new());
+    // The same page with one word put on another beside the note.
+    let mut pages = plain;
+    let head = pages[0].heads[0];
+    for dx in [0.0, 0.5] {
+        let text = "expressively".into();
+        let anchor = craft_engrave::Anchor::Start;
+        pages[0].items.push(Item::Text { x: head.x + dx, y: head.y - 5.0, size: 1.7, anchor, bold: false, italic: true, text });
+    }
+    assert_eq!(craft_engrave::crowded(&pages), vec![(0, head.note)]);
+}
