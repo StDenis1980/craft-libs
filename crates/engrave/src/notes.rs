@@ -564,7 +564,11 @@ fn tuplets(placed: &[Placed], top: f32, beams: &[Vec<usize>], ends: &BTreeMap<us
         run.1.push(i);
         // The group is full when its written notes make `actual` equal parts. Durations are
         // not used: exporters round them (85 + 85 + 86 for a beat of 256).
-        if !run.0.is_multiple_of(actual) || !(run.0 / actual).is_power_of_two() {
+        // One of those parts has to be there as a note, or three quarters of a sextuplet
+        // would pass for six eighths.
+        let part = run.0 / actual;
+        if !run.0.is_multiple_of(actual) || !part.is_power_of_two() || !run.1.iter().filter_map(|i| placed.get(*i)).any(|p| written_length(p) <= part)
+        {
             continue;
         }
         let Some((_, members)) = open.remove(voice) else { continue };

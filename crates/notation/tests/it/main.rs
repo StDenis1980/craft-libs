@@ -388,3 +388,25 @@ fn a_page_and_staff_size_replace_the_files_own_and_keep_the_rest() {
     assert!(String::from_utf8(editor.save().unwrap()).unwrap().contains("word-font"));
     assert!(editor.set_page(210.0, 297.0, 12.0, 40.0).is_err());
 }
+
+#[test]
+fn a_grace_note_and_a_quintuplet_are_put_and_taken_away() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><key><fifths>1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>E</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note><note><rest/><duration>3</duration><type>half</type><dot/></note></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    let events = |editor: &Editor| editor.import().score.parts[0].measures[0].events.clone();
+    let start = NoteRef { part: 0, measure: 0, note: 0 };
+    let note = editor.toggle_grace(start).unwrap();
+    // The key's sharp goes with the letter above.
+    let grace = &events(&editor)[0];
+    assert!(grace.grace && grace.notes[0].pitch.unwrap().alter == 1.0);
+    assert_eq!(editor.toggle_grace(note).unwrap(), start);
+    assert_eq!(events(&editor).len(), 2);
+    editor.tuplet(start, 5).unwrap();
+    assert_eq!(events(&editor).iter().filter(|e| e.tuplet == Some((5, 4))).count(), 5);
+    editor.tuplet(start, 5).unwrap();
+    assert_eq!(events(&editor).len(), 2);
+    // Six of them: half of the group does not pass for the whole.
+    editor.tuplet(start, 6).unwrap();
+    editor.tuplet(start, 6).unwrap();
+    assert_eq!(events(&editor).len(), 2);
+}

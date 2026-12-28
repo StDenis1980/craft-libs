@@ -312,8 +312,12 @@ impl NoteXml {
 
     /// Counts the note as one of three played in the time of two; `end` marks the first and
     /// the last of the group.
-    pub fn triplet(&mut self, end: Option<&str>) {
-        self.set("time-modification", "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>".into());
+    /// Counts the note as one of `actual` in the time of `normal`.
+    pub fn tuplet(&mut self, (actual, normal): (u32, u32), end: Option<&str>) {
+        self.set(
+            "time-modification",
+            format!("<time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"),
+        );
         if let Some(end) = end {
             self.notate(format!("<tuplet type=\"{end}\"/>"));
         }

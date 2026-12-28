@@ -406,6 +406,19 @@ impl Editor {
     /// Makes three of the note or rest at `at` in its own time, itself first and two rests
     /// after it; on a triplet whose other two places are empty, makes it one again.
     pub fn triplet(&mut self, at: NoteRef) -> Result<(), EditError> {
+        self.tuplet(at, 3)
+    }
+
+    /// Splits the note or rest into `actual` notes that share its time: 3 in the time of 2,
+    /// 5 or 6 in the time of 4. On a group of that size with nothing but its first note, puts
+    /// the plain note back.
+    pub fn tuplet(&mut self, at: NoteRef, actual: u32) -> Result<(), EditError> {
+        // How many notes fill the time, and how many lengths down each is written.
+        let (normal, down) = match actual {
+            3 => (2, 1),
+            5 | 6 => (4, 2),
+            _ => return Err(EditError::NoTriplet),
+        };
         let edit = self.begin(at)?;
         let chosen = edit.slot(at)?;
         let measure = edit.measure(at.measure)?;
@@ -414,14 +427,14 @@ impl Editor {
             return Err(EditError::NoTriplet);
         }
         if let Some(tuplet) = event.tuplet {
-            return self.join_triplet(at, tuplet);
+            return if tuplet == (actual, normal) { self.join_tuplet(at, tuplet) } else { Err(EditError::NoTriplet) };
         }
         let (value, dots) = match event.value {
             Some(value) => (value, event.dots),
             None => written_as(event.duration).ok_or(EditError::NoTriplet)?,
         };
         let place = VALUES.iter().position(|v| v.0 == value).filter(|_| dots == 0).ok_or(EditError::NoTriplet)?;
-        let (_, name, _) = *VALUES.get(place + 1).ok_or(EditError::NoTriplet)?;
+        let (_, name, _) = *VALUES.get(place + down).ok_or(EditError::NoTriplet)?;
         let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
         let ticks = event.duration.num() * divisions * 4;
         if !ticks.is_multiple_of(event.duration.den()) {
@@ -429,13 +442,13 @@ impl Editor {
         }
         let ticks = ticks / event.duration.den();
         self.grouped(|editor| {
-            // A file counting too coarsely for thirds is made to count finer.
-            let finer = if ticks.is_multiple_of(3) { 1 } else { 3 };
+            // A file counting too coarsely for the parts is made to count finer.
+            let finer = [1, 3, 5, 15].into_iter().find(|k| (ticks * k).is_multiple_of(u64::from(actual))).ok_or(EditError::Unwritable)?;
             if finer > 1 {
                 let text = xml::rescale(&editor.text, at.part, finer).ok_or(EditError::Unwritable)?;
                 editor.set_text(text)?;
             }
-            let third = ticks * finer / 3;
+            let each = ticks * finer / u64::from(actual);
             let mut edit = editor.begin(at)?;
             let chosen = edit.slot(at)?;
             let measure = edit.measure(at.measure)?;
@@ -445,61 +458,65 @@ impl Editor {
             for &index in &members {
                 edit.cut_ties(NoteRef { note: index, ..at }, false, true)?;
                 let note = edit.note(at.measure, index)?;
-                note.set_length(third, name, 0);
-                note.triplet((members.first() == Some(&index)).then_some("start"));
+                note.set_length(each, name, 0);
+                note.tuplet((actual, normal), (members.first() == Some(&index)).then_some("start"));
             }
             let voice = event.voice.clone();
             let staff = (edit.part.staves > 1).then_some(event.staff);
             let rest = |end| {
-                let mut rest = NoteXml::rest(third, name, &voice, staff);
-                rest.triplet(end);
+                let mut rest = NoteXml::rest(each, name, &voice, staff);
+                rest.tuplet((actual, normal), end);
                 rest
             };
-            let rests = vec![rest(None), rest(Some("stop"))];
+            let mut rests: Vec<NoteXml> = (2..actual).map(|_| rest(None)).collect();
+            rests.push(rest(Some("stop")));
             edit.note(at.measure, members.last().copied().ok_or(EditError::NoNote)?)?.after = rests;
             let patches = edit.finish();
             editor.apply(patches)
         })
     }
 
-    fn join_triplet(&mut self, at: NoteRef, tuplet: (u32, u32)) -> Result<(), EditError> {
+    fn join_tuplet(&mut self, at: NoteRef, tuplet: (u32, u32)) -> Result<(), EditError> {
         let mut edit = self.begin(at)?;
         let chosen = edit.slot(at)?;
         let measure = edit.measure(at.measure)?;
-        if tuplet != (3, 2) {
-            return Err(EditError::NoTriplet);
-        }
-        // The group is full when its written notes make three equal parts.
+        let (actual, normal) = (u64::from(tuplet.0), u64::from(tuplet.1));
+        // The group is full when its written notes make `actual` equal parts.
         let mut group: Vec<usize> = Vec::new();
         let mut written = 0u64;
+        let mut shortest = u64::MAX;
         let voice = &measure.events.get(chosen.event).ok_or(EditError::NoNote)?.voice;
         for (i, event) in measure.events.iter().enumerate().filter(|(_, e)| e.voice == *voice && !e.grace) {
             if event.tuplet != Some(tuplet) {
-                (group, written) = (Vec::new(), 0);
+                (group, written, shortest) = (Vec::new(), 0, u64::MAX);
                 continue;
             }
             let value = event.value.ok_or(EditError::NoTriplet)?;
             let length = length_of(value, event.dots).ok_or(EditError::NoTriplet)?;
-            written += length.num() * (1024 / length.den().max(1));
+            let ticks = length.num() * (1024 / length.den().max(1));
+            written += ticks;
+            shortest = shortest.min(ticks);
             group.push(i);
-            if written.is_multiple_of(3) && (written / 3).is_power_of_two() {
+            // One of those parts has to be there as a note, or three quarters of a sextuplet
+            // would pass for six eighths.
+            if written.is_multiple_of(actual) && (written / actual).is_power_of_two() && shortest <= written / actual {
                 if group.contains(&chosen.event) {
                     break;
                 }
-                (group, written) = (Vec::new(), 0);
+                (group, written, shortest) = (Vec::new(), 0, u64::MAX);
             }
         }
         let first = *group.first().ok_or(EditError::NoTriplet)?;
-        if written == 0 || !written.is_multiple_of(3) {
+        if written == 0 || !written.is_multiple_of(actual) {
             return Err(EditError::NoTriplet);
         }
         let all = slots(measure);
         if all.iter().any(|s| s.event != first && group.contains(&s.event) && !s.rest) {
             return Err(EditError::TripletInUse);
         }
-        let (_, name, _) = *VALUES.iter().find(|v| v.2 == written / 3 * 2).ok_or(EditError::NoTriplet)?;
+        let (_, name, _) = *VALUES.iter().find(|v| v.2 == written / actual * normal).ok_or(EditError::NoTriplet)?;
         let divisions = divisions_at(&self.text, at).ok_or(EditError::NoNote)?;
-        let ticks = written / 3 * 2 * divisions / 256;
+        let ticks = written / actual * normal * divisions / 256;
         for slot in all.iter().filter(|s| group.contains(&s.event)) {
             edit.unbeam(at.measure, slot.event)?;
             let note = edit.note(at.measure, slot.index)?;
@@ -1034,6 +1051,56 @@ impl Editor {
         }
         let text = signs::set_page(&self.text, width, height, margin, staff).ok_or(EditError::Unwritable)?;
         self.replace_all(text)
+    }
+
+    /// Puts a small grace note before the note, a step above it, or takes away the grace
+    /// notes that stand there. Says where the note is afterwards.
+    pub fn toggle_grace(&mut self, at: NoteRef) -> Result<NoteRef, EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        if chosen.rest {
+            return Err(EditError::Rest);
+        }
+        let measure = edit.measure(at.measure)?;
+        let event = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        let same = |e: &Event| e.grace && e.voice == event.voice && e.staff == event.staff;
+        let mut graces: Vec<usize> = (0..chosen.event).rev().take_while(|&i| measure.events.get(i).is_some_and(same)).collect();
+        if chosen.grace {
+            graces = vec![chosen.event];
+        }
+        let all = slots(measure);
+        if !graces.is_empty() {
+            let gone: Vec<usize> = all.iter().filter(|s| graces.contains(&s.event)).map(|s| s.index).collect();
+            let before = gone.iter().filter(|&&i| i < at.note).count();
+            for &index in &gone {
+                edit.note(at.measure, index)?.remove();
+            }
+            let patches = edit.finish();
+            self.apply(patches)?;
+            return Ok(NoteRef { note: at.note - before, ..at });
+        }
+        let pitch = chosen.pitch.ok_or(EditError::Unpitched)?;
+        let step = [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A, Step::B];
+        let above = letter(pitch.step) + 1;
+        let (step, octave) =
+            (step.get(usize::try_from(above % 7).unwrap_or_default()).copied().unwrap_or(Step::C), pitch.octave.saturating_add(i8::from(above > 6)));
+        let alter = key_alter(edit.part, at.measure, chosen.staff, chosen.onset, step);
+        let alter = if alter == 0.0 { String::new() } else { format!("<alter>{alter}</alter>") };
+        let voice = if event.voice.is_empty() { String::new() } else { format!("<voice>{}</voice>", craft_xml::esc(&event.voice)) };
+        let staff = if edit.part.staves > 1 { format!("<staff>{}</staff>", event.staff) } else { String::new() };
+        let first = all.iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
+        let start = edit.note(at.measure, first)?.range.start;
+        let indent: String = edit
+            .text
+            .get(..start)
+            .and_then(|before| before.rsplit_once('\n'))
+            .map(|(_, line)| line.chars().take_while(|c| c.is_whitespace()).collect())
+            .unwrap_or_default();
+        let grace = format!(
+            "<note><grace slash=\"yes\"/><pitch><step>{step:?}</step>{alter}<octave>{octave}</octave></pitch>{voice}<type>eighth</type>{staff}</note>\n{indent}"
+        );
+        self.apply(vec![(start..start, grace)])?;
+        Ok(NoteRef { note: at.note + 1, ..at })
     }
 
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
