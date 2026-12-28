@@ -447,3 +447,33 @@ fn a_pedal_said_twice_at_one_moment_gets_one_sign() {
     let pages = pages_of(&(pedal("no") + &pedal("yes") + &note("", "C", 1024, "whole")), 1);
     assert_eq!(glyphs(&pages, '\u{E650}').len(), 1);
 }
+
+#[test]
+fn a_slur_goes_over_the_fermata_it_passes() {
+    let high = |notations: &str| {
+        note("", "E", 256, "quarter").replace("<octave>4", "<octave>5").replace("</note>", &format!("<notations>{notations}</notations></note>"))
+    };
+    let measure = high(r#"<slur type="start" number="1"/>"#) + &high("<fermata/>") + &high("") + &high(r#"<slur type="stop" number="1"/>"#);
+    let pages = pages_of(&measure, 1);
+    let fermata = glyphs(&pages, '\u{E4C0}')[0];
+    let slur = pages[0].items.iter().find_map(|i| match i {
+        Item::Curve { x1, y1, x2, y2, height } => Some((*x1, *y1, *x2, *y2, *height)),
+        _ => None,
+    });
+    let (x1, y1, x2, y2, height) = slur.unwrap();
+    let t = (fermata.0 + 0.6 - x1) / (x2 - x1);
+    let at = y1 + (y2 - y1) * t * t * (3.0 - 2.0 * t) + 3.0 * t * (1.0 - t) * height;
+    // A fermata rises about 1.3 spaces from where it is set.
+    assert!(at < fermata.1 - 1.1, "slur at {at}, fermata {}", fermata.1);
+}
+
+#[test]
+fn jazz_slides_stand_beside_their_head_and_a_shake_over_it() {
+    let marked = note("", "C", 1024, "whole")
+        .replace("</note>", "<notations><articulations><scoop/><falloff/></articulations><ornaments><shake/></ornaments></notations></note>");
+    let pages = pages_of(&marked, 1);
+    let head = glyphs(&pages, '\u{E0A2}')[0];
+    let (scoop, fall, shake) = (glyphs(&pages, '\u{E5D0}')[0], glyphs(&pages, '\u{E5D8}')[0], glyphs(&pages, '\u{E56E}')[0]);
+    assert!(scoop.0 < head.0 && fall.0 > head.0, "{scoop:?} {head:?} {fall:?}");
+    assert!(shake.1 < head.1 - 1.0, "{shake:?} {head:?}");
+}

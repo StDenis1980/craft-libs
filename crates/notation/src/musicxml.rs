@@ -173,9 +173,15 @@ fn notations(el: &El, event: &mut Event, note: &mut Note, log: &mut Log) {
             "ornaments" => {
                 for ornament in mark.elements() {
                     match ornament.name.as_str() {
-                        "trill-mark" | "turn" | "delayed-turn" | "inverted-turn" | "delayed-inverted-turn" | "mordent" | "inverted-mordent" => {
-                            event.articulations.push(ornament.name.clone())
-                        }
+                        "trill-mark"
+                        | "turn"
+                        | "delayed-turn"
+                        | "inverted-turn"
+                        | "delayed-inverted-turn"
+                        | "vertical-turn"
+                        | "shake"
+                        | "mordent"
+                        | "inverted-mordent" => event.articulations.push(ornament.name.clone()),
                         "wavy-line" => event.trills.push(span(ornament, ornament.attr("type").unwrap_or_default().to_string())),
                         // Strokes through one stem, or between the note that starts and the one that stops.
                         "tremolo" => match (ornament.attr("type").unwrap_or("single"), ornament.text().trim()) {

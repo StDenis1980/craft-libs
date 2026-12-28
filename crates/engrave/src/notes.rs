@@ -135,6 +135,8 @@ pub struct Anchored<'a> {
     pub outer: Point,
     /// The height of a mark over the note.
     pub over: f32,
+    /// How high and how low the note's articulations and fermatas reach, if it has any.
+    pub marks: Option<(f32, f32)>,
 }
 
 fn value_of(event: &Event) -> NoteValue {
@@ -399,6 +401,17 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
             out.push(Item::Glyph { x: p.x, y: y_of(top, p.low().min(0)) + 1.2, code, scale: 1.0 });
             continue;
         }
+        // A slide into or out of a note stands beside its head.
+        let beside = match name.as_str() {
+            "scoop" | "plop" => Some(-1.5),
+            "doit" | "falloff" => Some(HEAD + 0.3),
+            _ => None,
+        };
+        if let Some(dx) = beside {
+            let Some(code) = glyph::articulation(name, above) else { continue };
+            out.push(Item::Glyph { x: p.x + dx, y: y_of(top, p.high()), code, scale: 1.0 });
+            continue;
+        }
         let high = name.starts_with("fermata")
             || matches!(
                 name.as_str(),
@@ -416,6 +429,8 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
                     | "delayed-inverted-turn"
                     | "inverted-mordent"
                     | "mordent"
+                    | "vertical-turn"
+                    | "shake"
             );
         let Some(code) = glyph::articulation(name, above || high) else { continue };
         let y = if high {
@@ -430,6 +445,19 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
         out.push(Item::Glyph { x, y, code, scale: 1.0 });
         step += 0.9;
     }
+}
+
+/// The top and bottom of the marks drawn over or under the note at `x`. One that follows the
+/// note, such as a breath mark, is out of the way of its slurs.
+fn reach(marks: &[Item], x: f32) -> Option<(f32, f32)> {
+    let heights = marks.iter().filter_map(|item| match item {
+        Item::Glyph { x: at, y, code, .. } if (x - 0.5..x + 0.5).contains(at) && !('\u{E220}'..='\u{E222}').contains(code) => Some(*y),
+        _ => None,
+    });
+    heights.fold(None, |found, y| {
+        let (top, bottom) = found.unwrap_or((f32::MAX, f32::MIN));
+        Some((top.min(y - 1.1), bottom.max(y + 1.1)))
+    })
 }
 
 /// The note's written value in 1024ths of a whole note, dots included.
@@ -580,7 +608,9 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric: (f32, f32), out: &mut Vec<Item>, 
         if !staff.crossed.iter().any(|c| std::ptr::eq(c.0, p.event)) {
             stem(p, staff.top, ends.get(&i).copied(), out);
         }
+        let before = out.len();
         articulations(p, staff.top, ends.get(&i).copied(), out);
+        let marks = reach(out.get(before..).unwrap_or_default(), p.x);
         // The slur end sits on the side away from the stem.
         let y = y_of(staff.top, if p.up { p.low() } else { p.high() }) + if p.up { 0.8 } else { -0.8 };
         anchored.push(Anchored {
@@ -589,6 +619,7 @@ pub fn draw<'a>(staff: &StaffNotes<'a>, lyric: (f32, f32), out: &mut Vec<Item>, 
             heads: drawn,
             outer: Point { x: p.x + HEAD / 2.0, y, stem_up: p.up },
             over: over(p, staff.top, ends.get(&i).copied()),
+            marks,
         });
     }
     tremolos(&placed, staff.top, &ends, out);
