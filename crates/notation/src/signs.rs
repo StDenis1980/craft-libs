@@ -549,3 +549,92 @@ pub(crate) fn set_heading(text: &str, composer: bool, old: &str, new: &str) -> O
     }
     Some(out)
 }
+
+/// Where the barline on the `left` or the right of the measure is written.
+fn barline_at(measure: &str, left: bool) -> Option<Range<usize>> {
+    children(measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+        let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+        if left { tag.contains("left") } else { tag.contains("right") || !tag.contains("location=") }
+    })
+}
+
+/// Takes the ending off one side of the measure; a barline with nothing left goes with it.
+fn take_ending(measure: &mut String, left: bool) -> Option<()> {
+    let Some(bar) = barline_at(measure, left) else { return Some(()) };
+    let new = without(measure.get(bar.clone())?, &["ending"])?;
+    if new != measure.get(bar.clone())? {
+        let empty = new.ends_with("/>") || children(&new)?.is_empty();
+        measure.replace_range(bar, if empty { "" } else { &new });
+    }
+    Some(())
+}
+
+/// Writes an ending on one side of the measure.
+fn put_ending(measure: &mut String, left: bool, ending: &str) -> Option<()> {
+    take_ending(measure, left)?;
+    match barline_at(measure, left) {
+        Some(bar) => {
+            let mut new = measure.get(bar.clone())?.to_string();
+            if new.ends_with("/>") {
+                new.truncate(new.len() - 2);
+                new.push_str("></barline>");
+            }
+            // An ending stands before the repeat, which comes last.
+            let at = new.find("<repeat").or_else(|| new.rfind("</barline>"))?;
+            new.insert_str(at, ending);
+            measure.replace_range(bar, &new);
+        }
+        None => {
+            let location = if left { "left" } else { "right" };
+            let new = format!("<barline location=\"{location}\">{ending}</barline>");
+            if left {
+                let first = children(measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+                let at = first.or_else(|| measure.rfind("</measure>"))?;
+                measure.insert_str(at, &format!("{new}\n      "));
+            } else {
+                let at = measure.rfind("</measure>")?;
+                measure.insert_str(at, &format!("  {new}\n    "));
+            }
+        }
+    }
+    Some(())
+}
+
+/// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
+/// away if one of that number starts at `first`. Says which it did: true where it was put.
+pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {
+    let parts = measure_ranges(text)?;
+    let top = parts.first()?;
+    let measure_at = |i: usize| top.get(i).and_then(|r| text.get(r.clone()));
+    let ending_on = |i: usize, left: bool| {
+        let measure = measure_at(i)?;
+        barline_at(measure, left).and_then(|r| measure.get(r)).filter(|b| b.contains("<ending"))
+    };
+    measure_at(first)?;
+    let there = ending_on(first, true).is_some_and(|b| b.contains(&format!("number=\"{number}\"")));
+    // The ending that stands there closes at the first right barline that says so.
+    let last = if there { (first..top.len()).find(|&i| ending_on(i, false).is_some()).unwrap_or(first) } else { last.max(first) };
+    let kind = if number == 1 { "stop" } else { "discontinue" };
+    let change = |measure: &mut String, left: bool| {
+        if there {
+            take_ending(measure, left)
+        } else {
+            let kind = if left { "start" } else { kind };
+            put_ending(measure, left, &format!("<ending number=\"{number}\" type=\"{kind}\"/>"))
+        }
+    };
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        // The later measure first, so that the earlier one stays where it was.
+        let sides: &[(usize, &[bool])] = if first == last { &[(first, &[false, true])] } else { &[(last, &[false]), (first, &[true])] };
+        for &(index, lefts) in sides {
+            let range = measures.get(index)?;
+            let mut measure = text.get(range.clone())?.to_string();
+            for &left in lefts {
+                change(&mut measure, left)?;
+            }
+            out.replace_range(range.clone(), &measure);
+        }
+    }
+    Some((out, !there))
+}

@@ -953,6 +953,26 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Puts the first or second ending (`number`) over the measures `first` to `last` of every
+    /// part, or takes away the one that starts at `first`. A first ending gets the repeat
+    /// sign it goes back by.
+    pub fn toggle_ending(&mut self, first: usize, last: usize, number: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if !(1..=2).contains(&number) {
+            return Err(EditError::Unwritable);
+        }
+        let (mut text, put) = signs::toggle_ending(&self.text, first, last, number).ok_or(EditError::NoNote)?;
+        let last = last.max(first);
+        let measure = self.import.score.parts.first().and_then(|p| p.measures.get(last));
+        let repeats = measure.is_some_and(|m| m.barlines.iter().any(|b| b.repeat.as_deref() == Some("backward")));
+        if put && number == 1 && !repeats {
+            text = signs::toggle_repeat(&text, last, false).ok_or(EditError::NoNote)?;
+        }
+        self.replace_all(text)
+    }
+
     /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
     /// a note where such a hairpin starts, takes it away.
     pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {

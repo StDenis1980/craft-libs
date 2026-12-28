@@ -575,3 +575,30 @@ fn one_part_is_transposed_alone() {
     assert!(second.contains("<step>D</step>") && second.contains("<fifths>2</fifths>"));
     assert!(editor.transpose(2, Some(2)).is_err());
 }
+
+#[test]
+fn endings_go_over_the_passage_and_come_off_again() {
+    let rest = |n: usize| format!(r#"<measure number="{n}"><note><rest measure="yes"/><duration>4</duration></note></measure>"#);
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">{}{}{}</part></score-partwise>"#,
+        rest(1),
+        rest(2),
+        rest(3)
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let before = editor.save().unwrap();
+    editor.toggle_ending(0, 1, 1).unwrap();
+    editor.toggle_ending(2, 2, 2).unwrap();
+    let measures = editor.import().score.parts[0].measures.clone();
+    let endings = |m: usize| measures[m].barlines.iter().filter_map(|b| b.ending.clone()).map(|(n, k)| format!("{n} {k}")).collect::<Vec<_>>();
+    assert_eq!(endings(0), ["1 start"]);
+    assert_eq!(endings(1), ["1 stop"]);
+    assert_eq!(endings(2), ["2 start", "2 discontinue"]);
+    assert!(measures[1].barlines.iter().any(|b| b.repeat.as_deref() == Some("backward")));
+    editor.toggle_ending(2, 2, 2).unwrap();
+    editor.toggle_ending(0, 0, 1).unwrap();
+    assert!(editor.import().score.parts[0].measures.iter().flat_map(|m| &m.barlines).all(|b| b.ending.is_none()));
+    editor.toggle_repeat(1, false).unwrap();
+    assert!(!String::from_utf8(before).unwrap().contains("barline"));
+    assert!(!String::from_utf8(editor.save().unwrap()).unwrap().contains("barline"));
+}

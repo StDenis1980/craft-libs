@@ -67,6 +67,8 @@ struct Carry {
     /// Open wavy lines of trills by part and number.
     trills: HashMap<(usize, u8), Open>,
     wedges: HashMap<usize, (Open, bool)>,
+    /// A first or second ending runs over the measures being drawn.
+    ending: bool,
     pedals: BTreeMap<usize, PedalLine>,
     /// Open octave lines by part and staff; `y` is kept from the system's top between lines.
     octaves: BTreeMap<(usize, u8), OctaveLine>,
@@ -888,7 +890,7 @@ impl Layout<'_> {
         }
     }
 
-    fn barlines(&self, slot: Slot, tops: &[f32], out: &mut Vec<Item>) {
+    fn barlines(&self, slot: Slot, tops: &[f32], carry: &mut Carry, out: &mut Vec<Item>) {
         let Some(first) = self.score.parts.first().and_then(|p| p.measures.get(slot.index)) else { return };
         let Some(&top) = tops.first() else { return };
         let right = slot.x + slot.width;
@@ -927,7 +929,7 @@ impl Layout<'_> {
                 }
             }
         }
-        volta(first, slot.x, right, top - 4.5, out);
+        volta(first, slot.x, right, top - 4.5, &mut carry.ending, out);
     }
 }
 
@@ -1051,17 +1053,25 @@ fn end_bar(bar: Option<&Barline>, x: f32, top: f32, bottom: f32, last: bool, out
     }
 }
 
-/// The bracket over a first or second ending.
-fn volta(measure: &Measure, left: f32, right: f32, y: f32, out: &mut Vec<Item>) {
+/// The bracket over a first or second ending; `open` while one runs on to the next measure.
+fn volta(measure: &Measure, left: f32, right: f32, y: f32, open: &mut bool, out: &mut Vec<Item>) {
+    let mut over = *open;
     for bar in &measure.barlines {
         let Some((number, kind)) = &bar.ending else { continue };
+        over = true;
         if kind == "start" {
+            *open = true;
             out.push(Item::Line { x1: left + 0.3, y1: y, x2: left + 0.3, y2: y + 2.0, width: 0.16 });
             let text = format!("{number}.");
             out.push(Item::Text { x: left + 0.9, y: y + 1.6, size: 1.6, anchor: Anchor::Start, bold: false, italic: false, text });
-        } else if kind == "stop" {
-            out.push(Item::Line { x1: right - 0.3, y1: y, x2: right - 0.3, y2: y + 2.0, width: 0.16 });
+        } else {
+            *open = false;
+            if kind == "stop" {
+                out.push(Item::Line { x1: right - 0.3, y1: y, x2: right - 0.3, y2: y + 2.0, width: 0.16 });
+            }
         }
+    }
+    if over {
         out.push(Item::Line { x1: left + 0.3, y1: y, x2: right - 0.3, y2: y, width: 0.16 });
     }
 }
@@ -1269,7 +1279,7 @@ impl Layout<'_> {
             for p in 0..self.score.parts.len() {
                 self.directions(slot, spacing, p, (&tops, from), carry, &mut sheet.items);
             }
-            self.barlines(slot, &tops, &mut sheet.items);
+            self.barlines(slot, &tops, carry, &mut sheet.items);
             x += width;
         }
         if let Some((beats, beat_type)) = coming {
