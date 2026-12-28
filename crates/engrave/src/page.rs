@@ -1060,6 +1060,18 @@ fn end_bar(bar: Option<&Barline>, x: f32, top: f32, bottom: f32, last: bool, out
     }
 }
 
+/// Moves a line or a text of an ending bracket up by `by`.
+fn lift(item: &mut Item, by: f32) {
+    match item {
+        Item::Line { y1, y2, .. } => {
+            *y1 -= by;
+            *y2 -= by;
+        }
+        Item::Text { y, .. } => *y -= by,
+        _ => {}
+    }
+}
+
 /// The bracket over a first or second ending; `open` while one runs on to the next measure.
 fn volta(measure: &Measure, left: f32, right: f32, y: f32, open: &mut bool, out: &mut Vec<Item>) {
     let mut over = *open;
@@ -1270,6 +1282,8 @@ impl Layout<'_> {
         for open in carry.octaves.values_mut() {
             *open = OctaveLine { x, y: line.top + open.y, ..*open };
         }
+        // Where the items of each ending bracket of this line are, and how high it went.
+        let mut brackets = Vec::new();
         for &index in line.measures {
             let Some(spacing) = line.spacings.get(index) else { continue };
             let width = spacing.lead + spacing.notes * stretch;
@@ -1285,13 +1299,25 @@ impl Layout<'_> {
             }
             // Before the words and rehearsal marks, which then stand clear of the bracket.
             if let Some((measure, top)) = self.score.parts.first().and_then(|p| p.measures.get(index)).zip(tops.first()) {
-                volta(measure, slot.x, slot.x + width, top - 4.5, &mut carry.ending, &mut sheet.items);
+                let drawn = sheet.items.get(from..).unwrap_or_default();
+                // Over high notes and their marks the bracket moves up.
+                let y = clear(drawn, slot.x + 0.3, top - 4.5, width - 0.6, 0.2, 2.0, true);
+                let first = sheet.items.len();
+                volta(measure, slot.x, slot.x + width, y, &mut carry.ending, &mut sheet.items);
+                brackets.push((first..sheet.items.len(), y));
             }
             for p in 0..self.score.parts.len() {
                 self.directions(slot, spacing, p, (&tops, from), carry, &mut sheet.items);
             }
             self.barlines(slot, &tops, &mut sheet.items);
             x += width;
+        }
+        // The brackets of one line stand at one height.
+        let highest = brackets.iter().filter(|(items, _)| !items.is_empty()).fold(f32::MAX, |high, (_, y)| high.min(*y));
+        for (items, y) in brackets {
+            for item in sheet.items.get_mut(items).into_iter().flatten() {
+                lift(item, y - highest);
+            }
         }
         if let Some((beats, beat_type)) = coming {
             for (staff, top) in self.staves.iter().zip(&tops) {

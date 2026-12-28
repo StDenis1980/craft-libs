@@ -619,3 +619,13 @@ fn a_rest_leaves_the_way_of_the_other_voice() {
     let height = |pages: &[Page]| glyphs(pages, '\u{E4E3}')[0].1;
     assert!(height(&beside) > height(&alone));
 }
+
+#[test]
+fn an_ending_bracket_goes_over_a_high_note_and_its_mark() {
+    let high = note("", "E", 1024, "whole").replace("<octave>4", "<octave>6").replace("</note>", "<notations><fermata/></notations></note>");
+    let bar = |kind: &str| format!(r#"<barline><ending number="1" type="{kind}"/></barline>"#);
+    let pages = pages_of(&(bar("start") + &high + &bar("stop")), 1);
+    let fermata = glyphs(&pages, '\u{E4C0}')[0];
+    // The number of the ending and the bracket with it stand above the sign.
+    assert!(text_y(&pages, "1.") < fermata.1 - 1.3, "{} {}", text_y(&pages, "1."), fermata.1);
+}
