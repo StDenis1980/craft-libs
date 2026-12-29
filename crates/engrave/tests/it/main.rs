@@ -511,6 +511,21 @@ fn a_slur_broken_over_two_lines_goes_over_the_fermatas_of_both() {
 }
 
 #[test]
+fn a_tie_broken_over_two_lines_starts_after_the_clef() {
+    let tied = |end: &str| note("", "B", 512, "half").replace("</note>", &format!("<tie type=\"{end}\"/></note>"));
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>256</divisions></attributes>{}</measure><measure number="2"><print new-system="yes"/>{}</measure></part></score-partwise>"#,
+        tied("start"),
+        tied("stop"),
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let second = pages[0].items.iter().filter_map(|i| if let Item::Curve { x1, y1, .. } = i { Some((*x1, *y1)) } else { None });
+    let (x, _) = second.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    let clef = glyphs(&pages, '\u{E050}').into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert!(x > clef.0 + 2.5, "tie starts at {x}, clef at {}", clef.0);
+}
+
+#[test]
 fn a_slur_over_notes_with_stems_both_ways_goes_above_them() {
     // A stem up under the middle line, then a stem down above it.
     let slurred = |octave: &str, kind: &str| {

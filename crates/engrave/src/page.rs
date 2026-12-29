@@ -554,7 +554,14 @@ fn curve(from: Open, to: Point, system: usize, bounds: (f32, f32), out: &mut Vec
         return;
     }
     earlier.push(Item::Curve { x1: a.x, y1: a.y, x2: bounds.1, y2: a.y, height: height(a.x, bounds.1, a) });
-    out.push(Item::Curve { x1: bounds.0, y1: to.y, x2: to.x, y2: to.y, height: height(bounds.0, to.x, to) });
+    let x = start_before(bounds.0, to.x);
+    out.push(Item::Curve { x1: x, y1: to.y, x2: to.x, y2: to.y, height: height(x, to.x, to) });
+}
+
+/// Where the second half of a broken curve starts: after the signs that open the line, and
+/// far enough before the note it ends on to be seen.
+fn start_before(after_signs: f32, end: f32) -> f32 {
+    after_signs.min(end - 1.5)
 }
 
 /// The page being filled and the curve halves owed to it.
@@ -590,7 +597,8 @@ impl Layout<'_> {
     }
 
     fn join_curves(&self, anchored: &[Anchored], part: usize, slot: Slot, carry: &mut Carry, sheet: &mut Sheet) {
-        let bounds = (self.left(slot.system), self.right());
+        // A curve carried over from the line above starts after the clef and key.
+        let bounds = (self.left(slot.system) + self.prefix(carry, false) - 0.6, self.right());
         for a in anchored {
             for (pitch, point) in &a.points {
                 let key = (part, a.event.staff, pitch_key(*pitch));
@@ -674,7 +682,7 @@ impl Layout<'_> {
                         let of = |system: usize| marks.iter().copied().filter(|m| m.system == system).collect::<Vec<_>>();
                         let open = |x: f32, at: Point| Point { x, ..at };
                         sheet.earlier.push(slur_past(from.point, open(bounds.1, from.point), &of(from.system)));
-                        sheet.items.push(slur_past(open(bounds.0, to), to, &of(slot.system)));
+                        sheet.items.push(slur_past(open(start_before(bounds.0, to.x), to), to, &of(slot.system)));
                     }
                 }
             }
@@ -925,7 +933,7 @@ impl Layout<'_> {
                             let start = if from.system == slot.system { from.point.x } else { self.left(slot.system) };
                             let below = floor(direction.staff);
                             point.y = under(out, start, point.y, x - start + 1.0, 0.7, (top, below)).min(below - 1.0);
-                            hairpin(from, point, slot.system, grows, self.left(slot.system), out);
+                            hairpin(from, point, slot.system, grows, self.left(slot.system) + self.prefix(carry, false) - 0.6, out);
                         }
                     } else {
                         carry.wedges.insert(p, (Open { point, system: slot.system }, kind == "crescendo"));
