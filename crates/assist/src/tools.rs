@@ -1,17 +1,88 @@
 //! The app's tools as the assistant sees them, and what it may do with each without asking.
 //!
-//! Tools come from the app's MCP tool table ([`craft_mcp_server::Tools::list`]). Each definition
-//! carries the annotations [`craft_mcp_server::tool`] derives from its [`Effect`], and the policy
-//! is read from them: reading runs at once, editing runs on the draft (the copy of the document),
+//! Tools come from the app's MCP tool table, through [`Tools`]: an app forwards its
+//! `craft_mcp_server::Tools` with [`crate::mcp_tools!`]. Each definition carries the MCP
+//! annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), and the policy is read from
+//! them: reading runs at once, editing runs on the draft (the copy of the document),
 //! replacing the document or touching files asks the person first, and tools the app hides are
 //! never offered.
 
 use std::collections::BTreeSet;
 
-pub use craft_mcp_server::Effect;
 use serde_json::Value;
 
 use crate::message::ToolSpec;
+
+/// What a tool may do, read from its MCP annotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Only looks.
+    ReadOnly,
+    /// Changes the document, undoably.
+    Edits,
+    /// Replaces the whole document.
+    Replaces,
+    /// May read, write or delete files.
+    Files,
+}
+
+/// The tool table the assistant runs on: the app's MCP tools over the draft.
+///
+/// The same shape as `craft_mcp_server::Tools`, declared here so that craft-assist does not tie an
+/// app to one craft-libs revision: an app forwards its own MCP table with [`crate::mcp_tools!`],
+/// whatever revision of craft-mcp-server it pins.
+pub trait Tools {
+    /// The app's instructions for assistants.
+    fn instructions(&self) -> String;
+    /// Every tool's definition, as MCP `tools/list` serves it.
+    fn list(&mut self) -> Vec<Value>;
+    /// Runs tool `name`; failures are results with `isError: true`.
+    fn call(&mut self, name: &str, args: &Value) -> Value;
+    /// Checks `args` against tool `name` in `defs` before [`Tools::call`]. The default only
+    /// requires a listed tool and an object; [`crate::mcp_tools!`] uses the MCP server's full check.
+    fn check(&self, defs: &[Value], name: &str, args: &Value) -> Result<(), String> {
+        if !defs.iter().any(|d| d["name"] == name) {
+            return Err(format!("unknown tool `{name}`"));
+        }
+        if !args.is_object() {
+            return Err(format!("{name}: arguments must be an object"));
+        }
+        Ok(())
+    }
+}
+
+/// Implements [`Tools`] for a type that implements the app's `craft_mcp_server::Tools`, by
+/// forwarding to it, with the MCP server's argument check:
+///
+/// ```ignore
+/// craft_assist::mcp_tools!(DraftTools, craft_mcp_server);
+/// ```
+///
+/// The second argument is the path the app knows craft-mcp-server by (it may be renamed).
+#[macro_export]
+macro_rules! mcp_tools {
+    ($ty:ty, $($mcp:ident)::+) => {
+        impl $crate::Tools for $ty {
+            fn instructions(&self) -> ::std::string::String {
+                <Self as $($mcp)::+::Tools>::instructions(self)
+            }
+            fn list(&mut self) -> ::std::vec::Vec<$crate::serde_json::Value> {
+                <Self as $($mcp)::+::Tools>::list(self)
+            }
+            fn call(&mut self, name: &str, args: &$crate::serde_json::Value) -> $crate::serde_json::Value {
+                <Self as $($mcp)::+::Tools>::call(self, name, args)
+            }
+            fn check(
+                &self,
+                defs: &[$crate::serde_json::Value],
+                name: &str,
+                args: &$crate::serde_json::Value,
+            ) -> ::std::result::Result<(), ::std::string::String> {
+                $($mcp)::+::check_arguments(defs, name, args)
+            }
+        }
+    };
+}
 
 /// One tool the model may be offered.
 #[derive(Clone, Debug, PartialEq)]

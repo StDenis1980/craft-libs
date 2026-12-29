@@ -29,12 +29,26 @@ result as a proposal and accepts it as one undo step, or rejects it.
 
 ## Using it from an app
 
-1. Implement `Workspace` for the open document; its `Draft` is the app's MCP `Tools` over a copy.
-2. Build a `Policy` (hidden tools, selection-only reads).
-3. `Assistant::start(app, policy, &ask, &mut draft)` and poll the `Run` each frame; answer
-   `Status::Approval` with `Run::answer`.
-4. On `Status::Done` with `edited`, show `Workspace::changes` in the proposal bar and call
-   `Proposal::accept` or `reject`. Record usage with `Assistant::record_usage` and save settings.
+craft-assist and craft-assist-ui depend on no other craft-libs crate an app shares types with
+(the tool table trait is declared here; craft-ai-core and craft-atomic stay internal), and
+craft-assist-ui builds against the egui each app patches in. So an app takes them from one
+revision of this repository whatever revision its other craft-libs crates pin:
+
+```toml
+craft-assist = { git = "https://github.com/StDenis1980/craft-libs", rev = "<rev>", features = ["keyring"] }
+craft-assist-ui = { git = "https://github.com/StDenis1980/craft-libs", rev = "<rev>" }
+```
+
+1. Forward the draft's MCP table: `craft_assist::mcp_tools!(DraftTools, craft_mcp_server);`
+   (the second argument is the path the app knows craft-mcp-server by). The check before each
+   call is then the MCP server's own argument check.
+2. Implement `Workspace` for the open document; its `Draft` is that table over a copy.
+3. Build a `Policy` (hidden tools, selection-only reads).
+4. `Session::start(&assistant, &mut workspace, app, policy, &ask, &tr("Assistant"))`, then
+   `Session::poll` each frame; answer an approval with `Session::answer`.
+5. On `Update::Proposal`, show the proposal bar; `Session::accept` applies it as one undo step,
+   `reject` drops it, `refine` asks a follow-up on the same copy. Record usage with
+   `Assistant::record_usage` and save the settings.
 
 The panel, prompt bar, proposal bar and settings section are in `craft-assist-ui`.
 

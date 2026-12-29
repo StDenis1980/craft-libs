@@ -35,7 +35,9 @@ pub use assistant::{Assistant, CheckReport, Checker};
 pub use error::{AssistError, ErrorKind};
 pub use message::{ChatReply, ChatRequest, Delta, Message, Part, Role, Stop, ToolCall, ToolSpec, Usage};
 pub use provider::{Cancel, ChatProvider, Check};
+#[doc(hidden)]
+pub use serde_json;
 pub use session::{Session, Update};
 pub use settings::{ApiKind, AssistSettings, ConnectionConfig, KeyStore, MemoryKeys, PRESETS, Preset, ToolSupport};
-pub use tools::{Policy, ToolInfo};
+pub use tools::{Effect, Policy, ToolInfo, Tools};
 pub use workspace::{Change, Proposal, Workspace, undo_label};

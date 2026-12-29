@@ -7,7 +7,7 @@
 //! the proposal bar, and [`Proposal::accept`] or [`Proposal::reject`] finishes it. Working on a
 //! copy means no command has to learn a "proposal mode": rejecting just drops the copy.
 
-use craft_mcp_server::Tools;
+use crate::tools::Tools;
 
 use crate::error::{AssistError, ErrorKind};
 

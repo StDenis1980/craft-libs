@@ -76,6 +76,8 @@ impl Tools for Doc {
     }
 }
 
+craft_assist::mcp_tools!(Doc, craft_mcp_server);
+
 /// The open document with an undo history.
 #[derive(Default)]
 pub struct Editor {
