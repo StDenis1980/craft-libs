@@ -30,7 +30,7 @@ pub fn effect_of(def: &Value) -> Effect {
     let hint = |k: &str| def.pointer(&format!("/annotations/{k}")).and_then(Value::as_bool);
     match (hint("readOnlyHint"), hint("destructiveHint"), hint("openWorldHint")) {
         (Some(true), _, _) => Effect::ReadOnly,
-        (_, Some(false), _) => Effect::Edits,
+        (_, Some(false), hint) if hint != Some(true) => Effect::Edits,
         (_, Some(true), Some(false)) => Effect::Replaces,
         _ => Effect::Files,
     }
