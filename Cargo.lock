@@ -1998,6 +1998,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-agent-connect"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-ai"
 version = "0.1.0"
 dependencies = [
