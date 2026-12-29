@@ -38,6 +38,9 @@ pub struct Part {
     /// The file asks for the name, or the short name, not to be printed.
     pub name_hidden: bool,
     pub abbreviation_hidden: bool,
+    /// The General MIDI program (from 1) the file plays the part with, which tells the
+    /// instrument apart whatever its name.
+    pub program: Option<u8>,
     /// Number of staves, at least 1 (a piano has 2).
     pub staves: u8,
     pub measures: Vec<Measure>,
@@ -76,6 +79,8 @@ pub struct Measure {
     pub number: String,
     /// A pickup or split bar that is not counted and need not be full.
     pub implicit: bool,
+    /// How many measures of rest this one stands for on a player's sheet; 0 or 1 for itself.
+    pub rest_count: u32,
     /// The file starts a new system here.
     pub new_system: bool,
     /// The file starts a new page here.
@@ -296,4 +301,60 @@ pub struct Barline {
     pub ending: Option<(String, String)>,
     /// A pause over (or under) the bar line, named as in `Event::articulations`.
     pub fermata: Option<String>,
+}
+
+impl Score {
+    /// The part `index` as a score of its own, for a player's sheet. Tempo and rehearsal
+    /// marks, which a file writes once over the top part, come with it, and the line and
+    /// page breaks of the full score are left behind.
+    pub fn single_part(&self, index: usize) -> Option<Score> {
+        let mut part = self.parts.get(index)?.clone();
+        for (at, measure) in part.measures.iter_mut().enumerate() {
+            measure.new_system = false;
+            measure.new_page = false;
+            let shared = self.parts.first().and_then(|p| p.measures.get(at)).map_or(&[][..], |m| &m.directions);
+            for direction in shared {
+                let for_all =
+                    matches!(direction.kind, DirectionKind::Tempo { .. } | DirectionKind::Text { boxed: true, .. } | DirectionKind::Sign(_));
+                if for_all && !measure.directions.iter().any(|d| d.kind == direction.kind) {
+                    let mut direction = direction.clone();
+                    direction.staff = None;
+                    measure.directions.push(direction);
+                }
+            }
+        }
+        part.measures = gather_rests(part.measures);
+        let mut subtitles = self.subtitles.clone();
+        subtitles.extend(Some(part.name.clone()).filter(|name| !name.is_empty() && self.parts.len() > 1));
+        part.name_hidden = true;
+        part.abbreviation_hidden = true;
+        Some(Score { subtitles, parts: vec![part], groups: Vec::new(), ..self.clone() })
+    }
+}
+
+/// Runs of empty measures as one that says how many they are. A run ends where a player
+/// needs to see something: a mark, a change, a repeat or an ending.
+fn gather_rests(measures: Vec<Measure>) -> Vec<Measure> {
+    let silent = |m: &Measure| !m.implicit && m.harmonies.is_empty() && m.events.iter().all(|e| e.notes.is_empty());
+    let plain_end = |m: &Measure| m.barlines.iter().all(|b| b.location == "right" && b.repeat.is_none() && b.ending.is_none() && b.fermata.is_none());
+    let mut out: Vec<Measure> = Vec::with_capacity(measures.len());
+    // The last of `out` is silent and can still take more.
+    let mut open = false;
+    for measure in measures {
+        if open
+            && silent(&measure)
+            && measure.changes.is_empty()
+            && measure.directions.is_empty()
+            && plain_end(&measure)
+            && let Some(run) = out.last_mut()
+        {
+            run.rest_count = run.rest_count.max(1) + 1;
+            open = measure.barlines.is_empty();
+            run.barlines.extend(measure.barlines);
+            continue;
+        }
+        open = silent(&measure) && measure.barlines.iter().all(|b| b.location == "left");
+        out.push(measure);
+    }
+    out
 }

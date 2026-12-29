@@ -76,7 +76,46 @@ impl NoteXml {
         note
     }
 
-    fn render(&self) -> String {
+    /// A `<note>` element on its own.
+    pub fn read(xml: &str) -> Option<NoteXml> {
+        read_note(xml, 0..xml.len())
+    }
+
+    /// The same note, to be written elsewhere.
+    pub fn copy(&self) -> NoteXml {
+        NoteXml {
+            range: 0..0,
+            open: self.open.clone(),
+            children: self.children.iter().map(|c| Child { lead: c.lead.clone(), name: c.name.clone(), xml: c.xml.clone() }).collect(),
+            tail: self.tail.clone(),
+            indent: self.indent.clone(),
+            removed: false,
+            changed: true,
+            after: Vec::new(),
+        }
+    }
+
+    /// The rest of a note tied over: its pitch and place, without what is said once.
+    pub fn continuation(&self) -> NoteXml {
+        let mut note = self.chord_copy();
+        if !self.has("chord") {
+            note.drop_all(&["chord"]);
+        }
+        note
+    }
+
+    /// Whether a tie `start`s or `stop`s here.
+    pub fn ties(&self, end: &str) -> bool {
+        let marked = |xml: &str| xml.contains(&format!("type=\"{end}\"")) || xml.contains(&format!("type='{end}'"));
+        self.children.iter().any(|c| c.name == "tie" && marked(&c.xml))
+    }
+
+    /// Makes a rest the one that stands for its whole measure.
+    pub fn whole_measure(&mut self) {
+        self.set("rest", "<rest measure=\"yes\"/>".into());
+    }
+
+    pub fn render(&self) -> String {
         let mut out = self.open.clone();
         for child in &self.children {
             out.push_str(&child.lead);
@@ -172,6 +211,22 @@ impl NoteXml {
         self.children.insert(at, Child { lead, name: name.into(), xml });
     }
 
+    /// Writes these beams in place of the note's own, leaving a note that has them alone.
+    pub fn beam(&mut self, beams: &[(u8, &str)]) {
+        let wanted: Vec<String> = beams.iter().map(|(number, kind)| format!("<beam number=\"{number}\">{kind}</beam>")).collect();
+        if self.children.iter().filter(|c| c.name == "beam").map(|c| &c.xml).eq(wanted.iter()) {
+            return;
+        }
+        self.drop_all(&["beam"]);
+        let rank = |name: &str| ORDER.iter().position(|n| *n == name).unwrap_or(ORDER.len());
+        let at = self.children.iter().position(|c| rank(&c.name) > rank("beam")).unwrap_or(self.children.len());
+        let lead = self.children.first().map(|c| c.lead.clone()).unwrap_or_default();
+        for (i, xml) in wanted.into_iter().enumerate() {
+            self.children.insert(at + i, Child { lead: lead.clone(), name: "beam".into(), xml });
+        }
+        self.changed = true;
+    }
+
     pub fn set_dots(&mut self, dots: u8) {
         self.drop_all(&["dot"]);
         for _ in 0..dots {
@@ -229,7 +284,7 @@ impl NoteXml {
             for child in self.children.iter_mut().filter(|c| c.name == "notations") {
                 let Some(groups) = elements(&child.xml, 1) else { continue };
                 // From the end, so that the ranges before stay where they are.
-                for (_, group) in groups.iter().rev().filter(|g| g.0 == "articulations") {
+                for (_, group) in groups.iter().rev().filter(|g| g.0 == mark_group(mark)) {
                     let inner = child.xml.get(group.clone()).unwrap_or_default().to_string();
                     let Some(marks) = elements(&inner, 1) else { continue };
                     let mut left = inner.clone();
@@ -312,8 +367,12 @@ impl NoteXml {
 
     /// Counts the note as one of three played in the time of two; `end` marks the first and
     /// the last of the group.
-    pub fn triplet(&mut self, end: Option<&str>) {
-        self.set("time-modification", "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>".into());
+    /// Counts the note as one of `actual` in the time of `normal`.
+    pub fn tuplet(&mut self, (actual, normal): (u32, u32), end: Option<&str>) {
+        self.set(
+            "time-modification",
+            format!("<time-modification><actual-notes>{actual}</actual-notes><normal-notes>{normal}</normal-notes></time-modification>"),
+        );
         if let Some(end) = end {
             self.notate(format!("<tuplet type=\"{end}\"/>"));
         }
@@ -479,4 +538,13 @@ pub(crate) fn rescale(text: &str, part: usize, by: u64) -> Option<String> {
         out.replace_range(range, &old.checked_mul(i64::try_from(by).ok()?)?.to_string());
     }
     Some(out)
+}
+
+/// The element of `<notations>` a mark is written in.
+pub(crate) fn mark_group(mark: &str) -> &'static str {
+    match mark {
+        "trill-mark" => "ornaments",
+        "up-bow" | "down-bow" => "technical",
+        _ => "articulations",
+    }
 }

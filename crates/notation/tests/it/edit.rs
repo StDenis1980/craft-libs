@@ -575,3 +575,139 @@ fn one_part_is_transposed_alone() {
     assert!(second.contains("<step>D</step>") && second.contains("<fifths>2</fifths>"));
     assert!(editor.transpose(2, Some(2)).is_err());
 }
+
+#[test]
+fn endings_go_over_the_passage_and_come_off_again() {
+    let rest = |n: usize| format!(r#"<measure number="{n}"><note><rest measure="yes"/><duration>4</duration></note></measure>"#);
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">{}{}{}</part></score-partwise>"#,
+        rest(1),
+        rest(2),
+        rest(3)
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    let before = editor.save().unwrap();
+    editor.toggle_ending(0, 1, 1).unwrap();
+    editor.toggle_ending(2, 2, 2).unwrap();
+    let measures = editor.import().score.parts[0].measures.clone();
+    let endings = |m: usize| measures[m].barlines.iter().filter_map(|b| b.ending.clone()).map(|(n, k)| format!("{n} {k}")).collect::<Vec<_>>();
+    assert_eq!(endings(0), ["1 start"]);
+    assert_eq!(endings(1), ["1 stop"]);
+    assert_eq!(endings(2), ["2 start", "2 discontinue"]);
+    assert!(measures[1].barlines.iter().any(|b| b.repeat.as_deref() == Some("backward")));
+    editor.toggle_ending(2, 2, 2).unwrap();
+    editor.toggle_ending(0, 0, 1).unwrap();
+    assert!(editor.import().score.parts[0].measures.iter().flat_map(|m| &m.barlines).all(|b| b.ending.is_none()));
+    editor.toggle_repeat(1, false).unwrap();
+    assert!(!String::from_utf8(before).unwrap().contains("barline"));
+    assert!(!String::from_utf8(editor.save().unwrap()).unwrap().contains("barline"));
+}
+
+#[test]
+fn bowing_trill_breath_and_rehearsal_marks_go_on_and_off() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>"#;
+    let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
+    let note = NoteRef { part: 0, measure: 0, note: 0 };
+    for mark in ["breath-mark", "trill-mark", "up-bow", "down-bow"] {
+        editor.toggle_mark(note, mark).unwrap();
+        assert!(editor.import().score.parts[0].measures[0].events[0].articulations.iter().any(|a| a == mark), "{mark}");
+        editor.toggle_mark(note, mark).unwrap();
+        assert!(editor.import().score.parts[0].measures[0].events[0].articulations.is_empty(), "{mark}");
+    }
+    editor.set_rehearsal(0, "A").unwrap();
+    assert_eq!(editor.rehearsal(0), "A");
+    editor.set_rehearsal(0, "").unwrap();
+    assert!(editor.import().score.parts[0].measures[0].directions.is_empty());
+}
+
+#[test]
+fn an_octave_or_pedal_line_is_drawn_to_the_end_of_a_passage_and_taken_away() {
+    use craft_notation::{DirectionKind, LineKind};
+    let marks = |e: &Editor| -> Vec<(usize, DirectionKind)> {
+        let measures = e.import().score.parts[0].measures.iter().enumerate();
+        measures.flat_map(|(m, measure)| measure.directions.iter().map(move |d| (m, d.kind.clone()))).collect()
+    };
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.toggle_line(at(0, 0), 1, LineKind::OctaveUp).unwrap();
+    assert_eq!(marks(&editor), [(0, DirectionKind::OctaveShift(1)), (1, DirectionKind::OctaveShift(0))]);
+    assert!(editor.toggle_line(at(0, 2), 1, LineKind::OctaveDown).is_err(), "one stop would end both lines");
+    // A pedal may run under an octave line.
+    editor.toggle_line(at(0, 2), 0, LineKind::Pedal).unwrap();
+    editor.toggle_line(at(0, 2), 0, LineKind::Pedal).unwrap();
+    // The other octave replaces the one that starts here, the same one takes it away.
+    editor.toggle_line(at(0, 0), 0, LineKind::OctaveDown).unwrap();
+    assert_eq!(marks(&editor), [(0, DirectionKind::OctaveShift(-1)), (0, DirectionKind::OctaveShift(0))]);
+    editor.toggle_line(at(0, 0), 0, LineKind::OctaveDown).unwrap();
+    assert!(marks(&editor).is_empty(), "{}", text(&editor));
+}
+
+#[test]
+fn typed_eighths_are_beamed_by_the_beat_and_a_longer_note_breaks_the_beam() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let beams = |e: &Editor| -> Vec<String> {
+        let events = &e.import().score.parts[0].measures[1].events;
+        events.iter().map(|e| e.beams.iter().map(|b| b.kind.as_str()).collect::<Vec<_>>().join(",")).collect()
+    };
+    editor.set_length(at(1, 0), NoteValue::Eighth, 0).unwrap();
+    for note in 0..4 {
+        if note > 0 {
+            editor.set_length(at(1, note), NoteValue::Eighth, 0).unwrap();
+        }
+        editor.write(at(1, note), Step::C, None).unwrap();
+    }
+    // Four plain eighths fill half a bar of common time and share one beam.
+    assert_eq!(&beams(&editor)[..4], ["begin", "continue", "continue", "end"]);
+    editor.set_length(at(1, 0), NoteValue::N16, 0).unwrap();
+    // With a shorter note among them they are beamed beat by beat, and a rest breaks a beam.
+    assert_eq!(beams(&editor)[..5], ["", "", "", "begin", "end"]);
+    assert!(editor.undo().unwrap());
+    assert_eq!(&beams(&editor)[..4], ["begin", "continue", "continue", "end"]);
+}
+
+#[test]
+fn a_new_meter_counts_the_notes_again_and_ties_what_crosses_a_bar_line() {
+    // Per measure: (sixteenths, pitch or empty for a rest, tied on).
+    let counted = |e: &Editor| -> Vec<Vec<(u64, String, bool)>> {
+        let measures = &e.import().score.parts[0].measures;
+        measures
+            .iter()
+            .map(|m| {
+                let one = |e: &craft_notation::Event| {
+                    let pitch = e.notes.first().and_then(|n| n.pitch.map(|p| format!("{:?}{}", p.step, p.octave)));
+                    (e.duration.num() * 16 / e.duration.den(), pitch.unwrap_or_default(), e.notes.iter().any(|n| n.tie_start))
+                };
+                m.events.iter().map(one).collect()
+            })
+            .collect()
+    };
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.set_meter(0, 3, 4).unwrap();
+    let now = counted(&editor);
+    let total = |m: &Vec<(u64, String, bool)>| m.iter().map(|n| n.0).sum::<u64>();
+    assert!(now.len() == 3 && now.iter().all(|m| total(m) == 12), "{now:?}");
+    // The A that was tied over the old bar line now starts the second measure, still tied to
+    // the long note, which in turn is tied over the new bar line.
+    assert_eq!((now[1][0].1.as_str(), now[1][0].2), ("A4", true), "{now:?}");
+    let last_of_second = now[1].last().unwrap();
+    assert!(last_of_second.2 && now[2][0].1 == "A4" && !now[2][0].2, "{now:?}");
+    // One step takes it all back.
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+    assert_eq!(text(&editor), SCORE);
+}
+
+/// A damaged meter or unit of time refuses the change; it never panics.
+#[test]
+fn a_new_meter_over_a_damaged_old_one_is_refused() {
+    let score = SCORE.replacen("</key></attributes>", "</key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>", 1);
+    let huge = i64::MAX.to_string();
+    for (from, to) in
+        [("<beat-type>4</beat-type>", "<beat-type>0</beat-type>".to_string()), ("<beats>4</beats>", format!("<beats>{huge}+{huge}</beats>"))]
+    {
+        assert!(score.contains(from), "{from}");
+        if let Ok(mut editor) = craft_notation::Editor::open(score.replacen(from, &to, 1).into_bytes()) {
+            assert!(editor.set_meter(0, 3, 4).is_err(), "{to}");
+        }
+    }
+    let mut editor = craft_notation::Editor::open(score.into_bytes()).unwrap();
+    assert!(editor.set_meter(0, 3, 0).is_err());
+}

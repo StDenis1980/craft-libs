@@ -22,7 +22,7 @@ pub struct Clef {
     pub bottom: i32,
 }
 
-fn step_number(step: Step, octave: i8) -> i32 {
+pub fn step_number(step: Step, octave: i8) -> i32 {
     let letter = match step {
         Step::C => 0,
         Step::D => 1,
@@ -121,6 +121,8 @@ pub struct StaffNotes<'a> {
     pub events: Vec<&'a Event>,
     pub width: f32,
     pub left: f32,
+    /// How many measures of rest a measure rest here stands for; 0 or 1 for itself.
+    pub rest_count: u32,
     /// Events of this staff beamed to notes of another staff, and whether their stems go up.
     /// Their stems and beams are drawn by the caller, which sees both staves.
     pub crossed: Vec<(&'a Event, bool)>,
@@ -312,18 +314,53 @@ fn fills_bar(event: &Event, staff: &StaffNotes) -> bool {
     is_measure_rest(event) || (alone && event.onset == craft_notation::Time::ZERO && event.value == Some(NoteValue::Whole))
 }
 
+/// The bar across a measure that stands for several, with their number over it.
+fn long_rest(staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
+    let (left, right) = (staff.left + 1.5, staff.left + staff.width - 1.5);
+    let middle = y_of(staff.top, 4);
+    out.push(Item::Line { x1: left, y1: middle, x2: right, y2: middle, width: 0.7 });
+    for x in [left, right] {
+        out.push(Item::Line { x1: x, y1: y_of(staff.top, 6), x2: x, y2: y_of(staff.top, 2), width: 0.16 });
+    }
+    let digits: Vec<u32> = staff.rest_count.min(9999).to_string().chars().filter_map(|c| c.to_digit(10)).collect();
+    let from = staff.left + staff.width / 2.0 - digits.len() as f32 * 0.85;
+    for (i, digit) in digits.iter().enumerate() {
+        out.push(Item::Glyph { x: from + i as f32 * 1.7, y: staff.top - 1.6, code: glyph::time_digit(*digit), scale: 1.0 });
+    }
+    (staff.left + staff.width / 2.0, middle)
+}
+
+/// How far a rest leaves the middle of the staff to clear another voice sounding at the same
+/// time: up for the first voice, down for the others.
+fn rest_shift(rest: &Event, staff: &StaffNotes) -> i32 {
+    let end = |e: &Event| e.onset.checked_add(e.duration).unwrap_or(e.onset);
+    let mut beside =
+        staff.events.iter().filter(|e| !e.hidden && !e.grace && e.voice != rest.voice && e.onset < end(rest) && rest.onset < end(e)).peekable();
+    if beside.peek().is_none() {
+        0
+    } else if beside.all(|e| rest.voice < e.voice) {
+        4
+    } else {
+        -4
+    }
+}
+
 /// Draws a rest and returns its middle.
 fn rest(p: &Placed, staff: &StaffNotes, out: &mut Vec<Item>) -> (f32, f32) {
     let full = fills_bar(p.event, staff);
+    if full && staff.rest_count > 1 {
+        return long_rest(staff, out);
+    }
     let whole = full || p.value == NoteValue::Whole;
     let value = if whole { NoteValue::Whole } else { p.value };
     let x = if full { staff.left + staff.width / 2.0 - 0.6 } else { p.x };
-    let position = if value == NoteValue::Whole { 6 } else { 4 };
+    let position = if value == NoteValue::Whole { 6 } else { 4 } + rest_shift(p.event, staff);
     out.push(Item::Glyph { x, y: y_of(staff.top, position), code: glyph::rest(value), scale: p.scale() });
+    let shift = position - if value == NoteValue::Whole { 6 } else { 4 };
     for d in 0..p.event.dots.min(3) {
-        out.push(Item::Glyph { x: x + 1.6 + f32::from(d) * 0.6, y: y_of(staff.top, 5), code: glyph::DOT, scale: 1.0 });
+        out.push(Item::Glyph { x: x + 1.6 + f32::from(d) * 0.6, y: y_of(staff.top, 5 + shift), code: glyph::DOT, scale: 1.0 });
     }
-    (x + 0.6, y_of(staff.top, 4))
+    (x + 0.6, y_of(staff.top, 4 + shift))
 }
 
 fn heads<'a>(p: &Placed<'a>, top: f32, out: &mut Vec<Item>, drawn: &mut Vec<(&'a Note, f32, f32)>) -> Vec<(Pitch, Point)> {
@@ -543,7 +580,11 @@ fn tuplets(placed: &[Placed], top: f32, beams: &[Vec<usize>], ends: &BTreeMap<us
         run.1.push(i);
         // The group is full when its written notes make `actual` equal parts. Durations are
         // not used: exporters round them (85 + 85 + 86 for a beat of 256).
-        if !run.0.is_multiple_of(actual) || !(run.0 / actual).is_power_of_two() {
+        // One of those parts has to be there as a note, or three quarters of a sextuplet
+        // would pass for six eighths.
+        let part = run.0 / actual;
+        if !run.0.is_multiple_of(actual) || !part.is_power_of_two() || !run.1.iter().filter_map(|i| placed.get(*i)).any(|p| written_length(p) <= part)
+        {
             continue;
         }
         let Some((_, members)) = open.remove(voice) else { continue };

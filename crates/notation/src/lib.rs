@@ -22,12 +22,15 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod arrange;
+mod check;
 mod clip;
 mod edit;
 mod measures;
 mod model;
 mod musicxml;
 mod parts;
+mod rebar;
 mod signs;
 mod template;
 mod time;
@@ -35,8 +38,9 @@ mod transpose;
 mod words;
 mod xml;
 
+pub use check::{Finding, check, usual_range};
 pub use clip::Clip;
-pub use edit::{EditError, Editor, MARKS, NoteRef, PitchChange};
+pub use edit::{EditError, Editor, LineKind, MARKS, NoteRef, PitchChange};
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use signs::CLEFS;

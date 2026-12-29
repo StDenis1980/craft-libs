@@ -174,7 +174,7 @@ fn number_of(measure: &str) -> Option<Range<usize>> {
 }
 
 /// The measure's number attribute, moved by `by` if it is a whole number.
-fn renumbered(measure: &str, by: i64) -> String {
+pub(crate) fn renumbered(measure: &str, by: i64) -> String {
     let mut out = measure.to_string();
     let new = number_of(measure).and_then(|r| Some((measure.get(r.clone())?.parse::<i64>().ok()?.checked_add(by)?, r)));
     if let Some((number, range)) = new {

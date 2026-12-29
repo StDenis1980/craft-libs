@@ -607,3 +607,113 @@ fn a_segno_a_coda_and_a_fingering_are_drawn() {
     assert!(has('\u{E047}') && has('\u{E048}'));
     assert!(items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "3")));
 }
+
+#[test]
+fn a_rest_leaves_the_way_of_the_other_voice() {
+    let note = note("", "B", 1024, "whole").replace("<type>", "<voice>1</voice><type>");
+    let rest = r#"<backup><duration>1024</duration></backup><note><rest measure="yes"/><duration>1024</duration><voice>2</voice></note>"#;
+    let options = Options::default();
+    let alone = engrave(&score(r#"<note><rest measure="yes"/><duration>1024</duration></note>"#, 1), &options).unwrap();
+    let beside = engrave(&score(&format!("{note}{rest}"), 1), &options).unwrap();
+    // Under the first voice, so further down the page.
+    let height = |pages: &[Page]| glyphs(pages, '\u{E4E3}')[0].1;
+    assert!(height(&beside) > height(&alone));
+}
+
+#[test]
+fn an_ending_bracket_goes_over_a_high_note_and_its_mark() {
+    let high = note("", "E", 1024, "whole").replace("<octave>4", "<octave>6").replace("</note>", "<notations><fermata/></notations></note>");
+    let bar = |kind: &str| format!(r#"<barline><ending number="1" type="{kind}"/></barline>"#);
+    let pages = pages_of(&(bar("start") + &high + &bar("stop")), 1);
+    let fermata = glyphs(&pages, '\u{E4C0}')[0];
+    // The number of the ending and the bracket with it stand above the sign.
+    assert!(text_y(&pages, "1.") < fermata.1 - 1.3, "{} {}", text_y(&pages, "1."), fermata.1);
+}
+
+#[test]
+fn a_key_that_changes_with_the_line_is_announced_and_then_starts_the_line() {
+    let flat = '\u{E260}';
+    let sharp = '\u{E262}';
+    let break_line = r#"<print new-system="yes"/>"#;
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">
+        <measure number="1"><attributes><divisions>1</divisions><key><fifths>2</fifths></key></attributes><note><rest/><duration>4</duration></note></measure>
+        <measure number="2">{break_line}<attributes><key><fifths>-1</fifths></key></attributes><note><rest/><duration>4</duration></note></measure>
+        </part></score-partwise>"#
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let (flats, sharps) = (glyphs(&pages, flat), glyphs(&pages, sharp));
+    // The flat stands at the end of the first line and again at the start of the second,
+    // where the two sharps of the old key are not repeated.
+    assert_eq!((flats.len(), sharps.len()), (2, 2), "{flats:?} {sharps:?}");
+}
+
+#[test]
+fn the_dots_that_open_a_repeat_do_not_lie_on_the_first_note() {
+    let repeat = r#"<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>"#;
+    let pages = pages_of(&(repeat.to_owned() + &note("", "B", 1024, "quarter")), 2);
+    let head = glyphs(&pages, BLACK_HEAD)[0].0;
+    let dot = glyphs(&pages, '\u{E044}')[0].0;
+    assert!(head - dot > 1.0, "{head} {dot}");
+}
+
+#[test]
+fn a_hairpin_stays_with_its_staff_over_a_high_note_of_the_one_below() {
+    let wedge = |kind: &str| format!(r#"<direction placement="below"><direction-type><wedge type="{kind}"/></direction-type></direction>"#);
+    let pitched = |octave: &str, step: &str| note("", step, 1024, "whole").replace("<octave>4", octave);
+    let part = |id: &str, body: String| {
+        format!(r#"<part id="{id}"><measure number="1"><attributes><divisions>256</divisions></attributes>{body}</measure></part>"#)
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1", wedge("crescendo") + &pitched("<octave>5", "C") + &wedge("stop")),
+        part("P2", pitched("<octave>5", "F"))
+    );
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let mut heads = glyphs(&pages, '\u{E0A2}');
+    heads.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let lines = pages[0].items.iter().filter_map(|i| match i {
+        Item::Line { y1, y2, .. } if y1 != y2 && (y1 - y2).abs() < 1.5 => Some(y1.max(*y2)),
+        _ => None,
+    });
+    let lowest = lines.fold(f32::MIN, f32::max);
+    // The lower staff's note sits on its top line; the hairpin ends well above it.
+    assert!(lowest > f32::MIN && lowest < heads[1].1 - 1.8, "{lowest} {heads:?}");
+}
+
+#[test]
+fn staves_move_apart_for_notes_far_on_ledger_lines() {
+    let part = |id: &str, step: &str, octave: u8| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>4</duration><type>whole</type></note></measure></part>"#
+        )
+    };
+    let apart = |upper: u8, lower: u8| {
+        let xml = format!(
+            r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+            part("P1", "C", upper),
+            part("P2", "C", lower)
+        );
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        let mut heads = glyphs(&pages, '\u{E0A2}');
+        heads.sort_by(|a, b| a.1.total_cmp(&b.1));
+        heads[1].1 - heads[0].1
+    };
+    // Low above high: the usual distance would print one over the other.
+    assert!(apart(3, 6) > 1.0, "{}", apart(3, 6));
+}
+
+#[test]
+fn lettering_that_lies_on_lettering_is_found() {
+    let plain = engrave(&score(&note("", "C", 4, "whole"), 1), &Options::default()).unwrap();
+    assert_eq!(craft_engrave::crowded(&plain), Vec::new());
+    // The same page with one word put on another beside the note.
+    let mut pages = plain;
+    let head = pages[0].heads[0];
+    for dx in [0.0, 0.5] {
+        let text = "expressively".into();
+        let anchor = craft_engrave::Anchor::Start;
+        pages[0].items.push(Item::Text { x: head.x + dx, y: head.y - 5.0, size: 1.7, anchor, bold: false, italic: true, text });
+    }
+    assert_eq!(craft_engrave::crowded(&pages), vec![(0, head.note)]);
+}

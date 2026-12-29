@@ -8,7 +8,7 @@ use craft_notation::{Barline, ChangeKind, DirectionKind, Event, Measure, NoteRef
 
 use crate::chord::chord_name;
 use crate::measure::{Spacing, lyric_size, new_meter, space};
-use crate::notes::{self, Anchored, Clef, Point, StaffNotes, y_of};
+use crate::notes::{self, Anchored, Clef, Point, StaffNotes, step_number, y_of};
 use crate::{Anchor, Error, Head, Item, Options, Page, glyph};
 
 const MAX_MEASURES: usize = 10_000;
@@ -67,6 +67,8 @@ struct Carry {
     /// Open wavy lines of trills by part and number.
     trills: HashMap<(usize, u8), Open>,
     wedges: HashMap<usize, (Open, bool)>,
+    /// A first or second ending runs over the measures being drawn.
+    ending: bool,
     pedals: BTreeMap<usize, PedalLine>,
     /// Open octave lines by part and staff; `y` is kept from the system's top between lines.
     octaves: BTreeMap<(usize, u8), OctaveLine>,
@@ -251,7 +253,8 @@ fn under(drawn: &[Item], x: f32, y: f32, width: f32, rise: f32, (top, floor): (f
         .iter()
         .filter(|i| matches!(i, Item::Glyph { .. } | Item::Text { .. }))
         .map(covers)
-        .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && b.1 < floor)
+        // A sign on the top lines of the staff below belongs to that staff.
+        .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && f32::midpoint(b.1, b.3) < floor - 1.5)
         .fold(y - rise - 0.2, |low, b| low.max(b.3));
     (lowest + rise + 0.2).min(y + FAR)
 }
@@ -378,21 +381,56 @@ fn staff_offsets(score: &Score) -> Result<(Staves, f32), Error> {
     Ok((staves, y))
 }
 
+/// How far the notes of these measures go above the top line and below the bottom line of
+/// their staff, in staff spaces.
+fn reach(score: &Score, staff: &Staff, members: &[usize]) -> (f32, f32) {
+    let (mut high, mut low) = (0.0f32, 0.0f32);
+    let (Some(part), Some(&first), Some(&last)) = (score.parts.get(staff.part), members.first(), members.last()) else {
+        return (high, low);
+    };
+    let mut clef = Clef::default();
+    for (index, measure) in part.measures.iter().enumerate().take(last + 1) {
+        for change in measure.changes.iter().filter(|c| c.staff.is_none_or(|s| s == staff.number)) {
+            if let ChangeKind::Clef { sign, line, octave } = &change.kind {
+                clef = Clef::new(sign, *line, *octave);
+            }
+        }
+        if index < first {
+            continue;
+        }
+        for event in measure.events.iter().filter(|e| e.staff == staff.number) {
+            let away = i32::from(written_octaves(&staff.octaves, index, event.onset)) * 7;
+            for pitch in event.notes.iter().filter_map(|n| n.pitch) {
+                let position = step_number(pitch.step, pitch.octave) - clef.bottom - away;
+                // Half a head beyond its line; further is past what any instrument plays.
+                high = high.max(((position - 8) as f32 / 2.0 + 0.5).min(14.0) * staff.size);
+                low = low.max((-position as f32 / 2.0 + 0.5).min(14.0) * staff.size);
+            }
+        }
+    }
+    (high, low)
+}
+
 /// The top of each staff below the top of the system that starts at measure `index`: as far
 /// apart as the file puts them, and the usual distance where it says nothing.
-fn system_offsets(score: &Score, staves: &[Staff], index: usize) -> Vec<f32> {
+fn system_offsets(score: &Score, staves: &[Staff], members: &[usize]) -> Vec<f32> {
+    let index = members.first().copied().unwrap_or(0);
+    let mut lower = 0.0;
     let mut offsets: Vec<f32> = Vec::with_capacity(staves.len());
     let mut above: Option<&Staff> = None;
     for staff in staves {
         let asked = score.parts.get(staff.part).and_then(|p| p.measures.get(index));
         let asked = asked.and_then(|m| m.staff_distances.iter().find(|d| d.0 == staff.number));
+        let (high, low) = reach(score, staff, members);
         let offset = match (above, offsets.last()) {
             (Some(above), Some(&top)) => match asked {
                 Some(&(_, space)) => top + 4.0 * above.size + space,
-                None => top + staff.offset - above.offset,
+                // As usual, or further where notes on ledger lines would meet.
+                None => top + (staff.offset - above.offset).max(4.0 * above.size + lower + high + 1.0),
             },
             _ => staff.offset,
         };
+        lower = low;
         offsets.push(offset);
         above = Some(staff);
     }
@@ -705,7 +743,16 @@ impl Layout<'_> {
         let lower = |group: &[&Event]| group.iter().map(|e| e.staff).min().is_some_and(|first| number > first);
         let beamed =
             cross.groups.get(p).into_iter().flatten().flat_map(|g| g.iter().filter(|e| e.staff == number).map(move |e| (*e, lower(g)))).collect();
-        let staff = StaffNotes { top, xs, clefs, events, left: (slot.x + slot.lead) / size, width: (slot.width - slot.lead) / size, crossed: beamed };
+        let staff = StaffNotes {
+            top,
+            xs,
+            clefs,
+            events,
+            left: (slot.x + slot.lead) / size,
+            width: (slot.width - slot.lead) / size,
+            rest_count: measure.rest_count,
+            crossed: beamed,
+        };
         let mut rests = Vec::new();
         let mut anchored = notes::draw(&staff, (words / size, lyric_size(self.score)), &mut sheet.items, &mut rests);
         if let Some(drawn) = sheet.items.get_mut(from..) {
@@ -890,7 +937,6 @@ impl Layout<'_> {
 
     fn barlines(&self, slot: Slot, tops: &[f32], out: &mut Vec<Item>) {
         let Some(first) = self.score.parts.first().and_then(|p| p.measures.get(slot.index)) else { return };
-        let Some(&top) = tops.first() else { return };
         let right = slot.x + slot.width;
         let style = |location: &str| first.barlines.iter().find(|b| b.location == location);
         let last = slot.index + 1 == self.score.parts.first().map_or(0, |p| p.measures.len());
@@ -927,7 +973,6 @@ impl Layout<'_> {
                 }
             }
         }
-        volta(first, slot.x, right, top - 4.5, out);
     }
 }
 
@@ -1051,17 +1096,37 @@ fn end_bar(bar: Option<&Barline>, x: f32, top: f32, bottom: f32, last: bool, out
     }
 }
 
-/// The bracket over a first or second ending.
-fn volta(measure: &Measure, left: f32, right: f32, y: f32, out: &mut Vec<Item>) {
+/// Moves a line or a text of an ending bracket up by `by`.
+fn lift(item: &mut Item, by: f32) {
+    match item {
+        Item::Line { y1, y2, .. } => {
+            *y1 -= by;
+            *y2 -= by;
+        }
+        Item::Text { y, .. } => *y -= by,
+        _ => {}
+    }
+}
+
+/// The bracket over a first or second ending; `open` while one runs on to the next measure.
+fn volta(measure: &Measure, left: f32, right: f32, y: f32, open: &mut bool, out: &mut Vec<Item>) {
+    let mut over = *open;
     for bar in &measure.barlines {
         let Some((number, kind)) = &bar.ending else { continue };
+        over = true;
         if kind == "start" {
+            *open = true;
             out.push(Item::Line { x1: left + 0.3, y1: y, x2: left + 0.3, y2: y + 2.0, width: 0.16 });
             let text = format!("{number}.");
             out.push(Item::Text { x: left + 0.9, y: y + 1.6, size: 1.6, anchor: Anchor::Start, bold: false, italic: false, text });
-        } else if kind == "stop" {
-            out.push(Item::Line { x1: right - 0.3, y1: y, x2: right - 0.3, y2: y + 2.0, width: 0.16 });
+        } else {
+            *open = false;
+            if kind == "stop" {
+                out.push(Item::Line { x1: right - 0.3, y1: y, x2: right - 0.3, y2: y + 2.0, width: 0.16 });
+            }
         }
+    }
+    if over {
         out.push(Item::Line { x1: left + 0.3, y1: y, x2: right - 0.3, y2: y, width: 0.16 });
     }
 }
@@ -1223,8 +1288,21 @@ impl Layout<'_> {
         widths.is_some_and(|w| w.iter().sum::<f32>() >= 0.9 * (self.right() - self.left(number)))
     }
 
+    /// The key a measure changes to at its start, on this staff.
+    fn key_at(&self, staff: &Staff, measure: usize) -> Option<i8> {
+        let changes = &self.score.parts.get(staff.part)?.measures.get(measure)?.changes;
+        let here = changes.iter().filter(|c| c.onset == Time::ZERO && c.staff.is_none_or(|s| s == staff.number));
+        here.filter_map(|c| if let ChangeKind::Key { fifths, .. } = c.kind { Some(fifths) } else { None }).next_back()
+    }
+
     /// One line of music: `line.measures` justified across the page.
     fn system(&self, line: Line, carry: &mut Carry, sheet: &mut Sheet) {
+        // A key that changes where a line starts is the key the line starts with.
+        if let Some(&first) = line.measures.first().filter(|&&m| m > 0) {
+            for (staff, state) in self.staves.iter().zip(&mut carry.states) {
+                state.fifths = self.key_at(staff, first).unwrap_or(state.fifths);
+            }
+        }
         let mut x = self.left(line.number) + self.prefix(carry, line.number == 0);
         let found = || line.measures.iter().filter_map(|i| line.spacings.get(*i));
         let notes: f32 = found().map(|s| s.notes).sum();
@@ -1232,7 +1310,22 @@ impl Layout<'_> {
         // A new time signature on the next line is announced at the end of this one.
         // A file may repeat the signature in force, which is not a change.
         let coming = line.measures.last().and_then(|&last| self.meter_at(last + 1).filter(|next| self.meter_in_force(last).as_ref() != Some(next)));
-        let announced = if coming.is_some() { 3.0 } else { 0.0 };
+        // A key that changes on the next line is announced there too: (old, new) by staff.
+        let next = line.measures.last().map(|&last| last + 1);
+        let keys: Vec<Option<(i8, i8)>> = self
+            .staves
+            .iter()
+            .zip(&carry.states)
+            .map(|(staff, state)| {
+                // What this line's own measures changed counts as the old key.
+                let old = line.measures.iter().filter_map(|&m| self.key_at(staff, m)).next_back().unwrap_or(state.fifths);
+                next.and_then(|m| self.key_at(staff, m)).filter(|new| *new != old).map(|new| (old, new))
+            })
+            .collect();
+        let signs = |&(old, new): &(i8, i8)| if new == 0 { f32::from(old.unsigned_abs().min(7)) * 0.9 } else { f32::from(new.unsigned_abs().min(7)) };
+        let room = keys.iter().flatten().map(signs).fold(0.0f32, f32::max);
+        let room = if room > 0.0 { room + 1.0 } else { 0.0 };
+        let announced = if coming.is_some() { 3.0 } else { 0.0 } + room;
         let free = (self.right() - x - leads - announced).max(1.0);
         // The last line is not pulled out to the margin unless it is nearly full, and its
         // staves stop where its music does.
@@ -1253,6 +1346,8 @@ impl Layout<'_> {
         for open in carry.octaves.values_mut() {
             *open = OctaveLine { x, y: line.top + open.y, ..*open };
         }
+        // Where the items of each ending bracket of this line are, and how high it went.
+        let mut brackets = Vec::new();
         for &index in line.measures {
             let Some(spacing) = line.spacings.get(index) else { continue };
             let width = spacing.lead + spacing.notes * stretch;
@@ -1266,13 +1361,40 @@ impl Layout<'_> {
             for group in cross.groups.iter().flatten() {
                 cross_beam(group, &cross.loose, &mut sheet.items);
             }
+            // Before the words and rehearsal marks, which then stand clear of the bracket.
+            if let Some((measure, top)) = self.score.parts.first().and_then(|p| p.measures.get(index)).zip(tops.first()) {
+                let drawn = sheet.items.get(from..).unwrap_or_default();
+                // Over high notes and their marks the bracket moves up.
+                let y = clear(drawn, slot.x + 0.3, top - 4.5, width - 0.6, 0.2, 2.0, true);
+                let first = sheet.items.len();
+                volta(measure, slot.x, slot.x + width, y, &mut carry.ending, &mut sheet.items);
+                brackets.push((first..sheet.items.len(), y));
+            }
             for p in 0..self.score.parts.len() {
                 self.directions(slot, spacing, p, (&tops, from), carry, &mut sheet.items);
             }
             self.barlines(slot, &tops, &mut sheet.items);
             x += width;
         }
+        // The brackets of one line stand at one height.
+        let highest = brackets.iter().filter(|(items, _)| !items.is_empty()).fold(f32::MAX, |high, (_, y)| high.min(*y));
+        for (items, y) in brackets {
+            for item in sheet.items.get_mut(items).into_iter().flatten() {
+                lift(item, y - highest);
+            }
+        }
+        for (((staff, top), key), state) in self.staves.iter().zip(&tops).zip(&keys).zip(&carry.states) {
+            let Some(&(old, new)) = key.as_ref() else { continue };
+            sized(*top, staff.size, &mut sheet.items, |at, out| {
+                let lead = (x + 0.6) / staff.size;
+                match new {
+                    0 => draw_naturals(old, state.clef, lead, at, out),
+                    fifths => draw_key(fifths, state.clef, lead, at, out),
+                };
+            });
+        }
         if let Some((beats, beat_type)) = coming {
+            let x = x + room;
             for (staff, top) in self.staves.iter().zip(&tops) {
                 sized(*top, staff.size, &mut sheet.items, |at, out| draw_meter(&beats, beat_type, (x + 0.8) / staff.size, at, out));
             }
@@ -1492,7 +1614,7 @@ pub fn engrave(score: &Score, options: &Options) -> Result<Vec<Page>, Error> {
     let bottom = options.height - options.margin - if once { 0.0 } else { foot_room(score, options) };
     // Which systems share a page, and where each sits on it.
     let advance = layout.advance();
-    let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m.first().copied().unwrap_or(0))).collect();
+    let offsets: Vec<Vec<f32>> = systems.iter().map(|m| system_offsets(score, &layout.staves, m)).collect();
     // From a system's top to the bottom line of its last staff.
     let size = layout.staves.last().map_or(1.0, |s| s.size);
     let depth = |number: usize| offsets.get(number).and_then(|o| o.last()).map_or(0.0, |o| o + 4.0 * size);

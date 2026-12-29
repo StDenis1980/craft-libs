@@ -56,7 +56,40 @@ pub const INSTRUMENTS: [Instrument; 16] = [
     transposing(instrument("bass-guitar", "Bass Guitar", 34, BASS), (0, 0, -1), 0),
 ];
 
+/// The written notes an instrument can be expected to play, as MIDI numbers (middle C is 60):
+/// a player's ordinary range, not the outer limit.
+const RANGES: [(&str, u8, u8); 16] = [
+    ("piano", 21, 108),
+    ("voice", 48, 84),
+    ("flute", 60, 98),
+    ("oboe", 58, 93),
+    ("clarinet", 52, 96),
+    ("alto-sax", 58, 90),
+    ("tenor-sax", 58, 90),
+    ("trumpet", 54, 86),
+    ("horn", 41, 84),
+    ("trombone", 40, 77),
+    ("violin", 55, 105),
+    ("viola", 48, 88),
+    ("cello", 36, 84),
+    ("double-bass", 40, 67),
+    // Written with an eight under the clef, so the notes are those that sound.
+    ("guitar", 40, 83),
+    ("bass-guitar", 40, 67),
+];
+
 impl Instrument {
+    /// The usual lowest and highest written note, as MIDI numbers.
+    pub fn range(&self) -> Option<(u8, u8)> {
+        RANGES.iter().find(|r| r.0 == self.id).map(|r| (r.1, r.2))
+    }
+
+    /// The instrument a part is for, by its MIDI program or else its English name.
+    pub fn of(part: &crate::Part) -> Option<&'static Instrument> {
+        let by_program = part.program.and_then(|p| INSTRUMENTS.iter().find(|i| i.program == p));
+        by_program.or_else(|| INSTRUMENTS.iter().find(|i| i.name.eq_ignore_ascii_case(part.name.trim())))
+    }
+
     pub(crate) fn staves(&self) -> usize {
         self.clefs.len()
     }
@@ -173,4 +206,79 @@ pub(crate) fn measure_rest(length: u32, staff: usize, staves: usize) -> String {
     let voice = (staff - 1) * 4 + 1;
     let number = if staves > 1 { format!("<staff>{staff}</staff>") } else { String::new() };
     format!("      <note><rest measure=\"yes\"/><duration>{length}</duration><voice>{voice}</voice>{number}</note>\n")
+}
+
+/// The score emptied to `measures` of rests: the same instruments with their clefs, key and
+/// time signature, the same page, and no title or music. `None` if it cannot be read so.
+pub(crate) fn emptied(text: &str, measures: u32) -> Option<String> {
+    if !(1..=MAX_MEASURES).contains(&measures) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut kept = 0;
+    let root = text.find("<score-partwise")?;
+    let body = text.get(root..)?;
+    for (name, range) in crate::signs::children(body)? {
+        let range = range.start + root..range.end + root;
+        if name != "part" && name != "credit" {
+            continue;
+        }
+        out.push_str(text.get(kept..range.start)?);
+        kept = range.end;
+        if name == "part" {
+            out.push_str(&empty_part(text.get(range)?, measures)?);
+        }
+    }
+    out.push_str(text.get(kept..)?);
+    Some(out)
+}
+
+fn empty_part(part: &str, measures: u32) -> Option<String> {
+    let (tag, _) = part.split_once('>')?;
+    let first = crate::signs::children(part)?.into_iter().find(|c| c.0 == "measure")?.1;
+    let first = part.get(first)?;
+    // What opens the first measure: divisions, key, time, staves and clefs.
+    let mut opening = String::new();
+    for (name, range) in crate::signs::children(first)? {
+        match name.as_str() {
+            "attributes" => {
+                let _ = writeln!(opening, "      {}", first.get(range)?);
+            }
+            "note" | "backup" | "forward" => break,
+            _ => {}
+        }
+    }
+    let value = |name: &str| {
+        let rest = opening.split_once(&format!("<{name}>"))?.1;
+        rest.split_once('<')?.0.trim().parse::<u32>().ok()
+    };
+    let (divisions, staves) = (value("divisions").unwrap_or(1), value("staves").unwrap_or(1));
+    // Added beats (`3+2`) count together.
+    let beats = opening
+        .split_once("<beats>")
+        .and_then(|rest| rest.1.split_once('<'))
+        .map_or(Some(4), |b| b.0.split('+').map(|n| n.trim().parse::<u32>().ok()).sum::<Option<u32>>())?;
+    let beat_type = value("beat-type").unwrap_or(4).max(1);
+    let whole = divisions.checked_mul(4)?.checked_mul(beats)?;
+    let length = (whole % beat_type == 0).then_some(whole / beat_type)?;
+    let staves = usize::try_from(staves).ok().filter(|s| (1..=8).contains(s))?;
+    let mut out = format!("{tag}>\n");
+    for number in 1..=measures {
+        let _ = writeln!(out, "    <measure number=\"{number}\">");
+        if number == 1 {
+            out.push_str(&opening);
+        }
+        for staff in 1..=staves {
+            if staff > 1 {
+                let _ = writeln!(out, "      <backup><duration>{length}</duration></backup>");
+            }
+            out.push_str(&measure_rest(length, staff, staves));
+        }
+        if number == measures {
+            out.push_str("      <barline location=\"right\"><bar-style>light-heavy</bar-style></barline>\n");
+        }
+        out.push_str("    </measure>\n");
+    }
+    out.push_str("  </part>");
+    Some(out)
 }

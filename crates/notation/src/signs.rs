@@ -54,7 +54,7 @@ fn opening(measure: &str) -> Option<Option<Range<usize>>> {
 
 /// Puts `element` (a `<key>` or a `<time>`) into the attributes that open a measure, in
 /// place of the ones of its kind.
-fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
+pub(crate) fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
     let mut out = measure.to_string();
     let Some(range) = opening(measure)? else {
         // A new block goes first, after any layout instruction.
@@ -83,7 +83,7 @@ fn set_attribute(measure: &str, name: &str, element: &str) -> Option<String> {
 }
 
 /// How far a part is written from how it sounds, in fifths, at measure `index`.
-fn transposed(text: &str, measures: &[Range<usize>], index: usize) -> i64 {
+pub(crate) fn transposed(text: &str, measures: &[Range<usize>], index: usize) -> i64 {
     let upto = measures.iter().take(index + 1).rev();
     let found = upto.filter_map(|r| text.get(r.clone())).find_map(|m| value(m, "transpose"));
     found.map_or(0, |t| 7 * number(t, "chromatic").unwrap_or(0) - 12 * number(t, "diatonic").unwrap_or(0))
@@ -322,11 +322,12 @@ fn without(xml: &str, names: &[&str]) -> Option<String> {
     Some(out)
 }
 
-/// Words over a note, or the tempo mark there.
+/// Words over a note, the tempo mark or the rehearsal mark there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Above {
     Words,
     Tempo,
+    Rehearsal,
 }
 
 /// Where the direction of that kind stands among those right before the note.
@@ -345,6 +346,7 @@ fn standing_above(text: &str, note: usize, kind: Above) -> Option<Range<usize>> 
         if match kind {
             Above::Tempo => tempo,
             Above::Words => words && !tempo,
+            Above::Rehearsal => found.contains("<rehearsal"),
         } {
             return Some(start..end);
         }
@@ -365,7 +367,8 @@ fn unescaped(text: &str) -> String {
 /// The words or the tempo over the note, as they would be typed.
 pub(crate) fn above(text: &str, note: usize, kind: Above) -> String {
     let Some(found) = standing_above(text, note, kind).and_then(|r| text.get(r)) else { return String::new() };
-    let mut typed = inside(found, "words").map(unescaped).unwrap_or_default();
+    let tag = if kind == Above::Rehearsal { "rehearsal" } else { "words" };
+    let mut typed = inside(found, tag).map(unescaped).unwrap_or_default();
     if kind == Above::Tempo
         && let Some(beats) = inside(found, "per-minute")
     {
@@ -385,7 +388,9 @@ fn above_xml(typed: &str, staff: u8, kind: Above) -> String {
         }
     }
     let mut xml = String::from("<direction placement=\"above\">");
-    if !words.is_empty() {
+    if kind == Above::Rehearsal {
+        xml.push_str(&format!("<direction-type><rehearsal>{}</rehearsal></direction-type>", craft_xml::esc(words)));
+    } else if !words.is_empty() {
         let bold = if kind == Above::Tempo { " font-weight=\"bold\"" } else { "" };
         xml.push_str(&format!("<direction-type><words{bold}>{}</words></direction-type>", craft_xml::esc(words)));
     }
@@ -548,4 +553,270 @@ pub(crate) fn set_heading(text: &str, composer: bool, old: &str, new: &str) -> O
         }
     }
     Some(out)
+}
+
+/// Where the barline on the `left` or the right of the measure is written.
+fn barline_at(measure: &str, left: bool) -> Option<Range<usize>> {
+    children(measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+        let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+        if left { tag.contains("left") } else { tag.contains("right") || !tag.contains("location=") }
+    })
+}
+
+/// Takes the ending off one side of the measure; a barline with nothing left goes with it.
+fn take_ending(measure: &mut String, left: bool) -> Option<()> {
+    let Some(bar) = barline_at(measure, left) else { return Some(()) };
+    let new = without(measure.get(bar.clone())?, &["ending"])?;
+    if new != measure.get(bar.clone())? {
+        let empty = new.ends_with("/>") || children(&new)?.is_empty();
+        measure.replace_range(bar, if empty { "" } else { &new });
+    }
+    Some(())
+}
+
+/// Writes an ending on one side of the measure.
+fn put_ending(measure: &mut String, left: bool, ending: &str) -> Option<()> {
+    take_ending(measure, left)?;
+    match barline_at(measure, left) {
+        Some(bar) => {
+            let mut new = measure.get(bar.clone())?.to_string();
+            if new.ends_with("/>") {
+                new.truncate(new.len() - 2);
+                new.push_str("></barline>");
+            }
+            // An ending stands before the repeat, which comes last.
+            let at = new.find("<repeat").or_else(|| new.rfind("</barline>"))?;
+            new.insert_str(at, ending);
+            measure.replace_range(bar, &new);
+        }
+        None => {
+            let location = if left { "left" } else { "right" };
+            let new = format!("<barline location=\"{location}\">{ending}</barline>");
+            if left {
+                let first = children(measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+                let at = first.or_else(|| measure.rfind("</measure>"))?;
+                measure.insert_str(at, &format!("{new}\n      "));
+            } else {
+                let at = measure.rfind("</measure>")?;
+                measure.insert_str(at, &format!("  {new}\n    "));
+            }
+        }
+    }
+    Some(())
+}
+
+/// Makes measure `index` begin a new system (or page), or takes that away. Said in the
+/// first part when it is added, taken from every part that says it.
+pub(crate) fn toggle_break(text: &str, index: usize, page: bool) -> Option<String> {
+    let attribute = if page { "new-page" } else { "new-system" };
+    let asked = format!(" {attribute}=\"yes\"");
+    let single = format!(" {attribute}='yes'");
+    let parts = measure_ranges(text)?;
+    let print_of = |measure: &str| children(measure)?.into_iter().find(|c| c.0 == "print").map(|c| c.1);
+    let opening_tag = |print: &str| print.find('>').map(|end| print.get(..end).unwrap_or_default().to_owned());
+    let mut out = text.to_string();
+    let mut there = false;
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let measure = text.get(range.clone())?;
+        let Some(print) = print_of(measure) else { continue };
+        let block = measure.get(print.clone())?;
+        let tag = opening_tag(block)?;
+        if tag.contains(&asked) || tag.contains(&single) {
+            there = true;
+            let start = range.start + print.start;
+            out.replace_range(start..start + tag.len(), &tag.replace(&asked, "").replace(&single, ""));
+        }
+    }
+    if there {
+        return Some(out);
+    }
+    let range = parts.first()?.get(index)?.clone();
+    let mut measure = text.get(range.clone())?.to_string();
+    match print_of(&measure) {
+        Some(print) => {
+            let at = print.start + "<print".len();
+            // A "no" that stands there gives way.
+            let block = measure.get(print.clone())?;
+            let tag = opening_tag(block)?;
+            let cleared = tag.replace(&format!(" {attribute}=\"no\""), "").replace(&format!(" {attribute}='no'"), "");
+            measure.replace_range(print.start..print.start + tag.len(), &cleared);
+            measure.insert_str(at, &asked);
+        }
+        None => {
+            let first = children(&measure)?.first().map(|c| c.1.start);
+            let at = first.or_else(|| measure.rfind("</measure>"))?;
+            measure.insert_str(at, &format!("<print{asked}/>\n      "));
+        }
+    }
+    out.replace_range(range, &measure);
+    Some(out)
+}
+
+/// Ends measure `index` with a double bar line in every part, or takes it away. `None`
+/// where a repeat stands: that line is already spoken for.
+pub(crate) fn toggle_double_bar(text: &str, index: usize) -> Option<String> {
+    let parts = measure_ranges(text)?;
+    let right = |measure: &str| {
+        children(measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+            let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+            !tag.contains("location=") || tag.contains("right")
+        })
+    };
+    let top = text.get(parts.first()?.get(index)?.clone())?;
+    let there = right(top).is_some_and(|r| top.get(r).is_some_and(|b| b.contains("light-light")));
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let mut measure = text.get(range.clone())?.to_string();
+        match right(&measure) {
+            Some(bar) => {
+                if measure.get(bar.clone())?.contains("<repeat") {
+                    return None;
+                }
+                let mut new = without(measure.get(bar.clone())?, &["bar-style"])?;
+                if !there {
+                    if new.ends_with("/>") {
+                        new.truncate(new.len() - 2);
+                        new.push_str("></barline>");
+                    }
+                    let open = new.find('>')? + 1;
+                    new.insert_str(open, "<bar-style>light-light</bar-style>");
+                }
+                let empty = children(&new)?.is_empty();
+                measure.replace_range(bar, if empty { "" } else { &new });
+            }
+            None if !there => {
+                let at = measure.rfind("</measure>")?;
+                measure.insert_str(at, "  <barline location=\"right\"><bar-style>light-light</bar-style></barline>\n    ");
+            }
+            None => {}
+        }
+        out.replace_range(range.clone(), &measure);
+    }
+    Some(out)
+}
+
+/// Puts a segno or coda (`name`) over the start of measure `index`, on the top part where
+/// every player's sheet takes it from, or takes it away.
+pub(crate) fn toggle_sign(text: &str, index: usize, name: &str) -> Option<String> {
+    let range = measure_ranges(text)?.into_iter().next()?.into_iter().nth(index)?;
+    let mut measure = text.get(range.clone())?.to_string();
+    let inside = children(&measure)?;
+    let bare = format!("<{name}/>");
+    let there: Vec<Range<usize>> = inside
+        .iter()
+        .filter(|c| c.0 == "direction" && measure.get(c.1.clone()).is_some_and(|d| d.contains(&bare) || d.contains(&format!("<{name} "))))
+        .map(|c| c.1.clone())
+        .collect();
+    if there.is_empty() {
+        let first = inside.iter().find(|c| !matches!(c.0.as_str(), "print" | "attributes" | "barline")).map(|c| c.1.start);
+        let at = first.or_else(|| measure.rfind("</measure>"))?;
+        measure.insert_str(at, &format!("<direction placement=\"above\"><direction-type>{bare}</direction-type></direction>\n      "));
+    } else {
+        for found in there.into_iter().rev() {
+            measure.replace_range(found, "");
+        }
+    }
+    let mut out = text.to_string();
+    out.replace_range(range, &measure);
+    Some(out)
+}
+
+/// The score laid out for a page of `width` by `height` millimetres with margins of `margin`,
+/// with staves `staff` millimetres high. The rest of the file's defaults stay.
+pub(crate) fn set_page(text: &str, width: f32, height: f32, margin: f32, staff: f32) -> Option<String> {
+    // The file counts in tenths of the space between two staff lines; a staff is four spaces.
+    let tenths = |mm: f32| mm / staff * 40.0;
+    let scaling = format!("<scaling><millimeters>{staff:.3}</millimeters><tenths>40</tenths></scaling>");
+    let m = tenths(margin);
+    let layout = format!(
+        "<page-layout><page-height>{:.2}</page-height><page-width>{:.2}</page-width><page-margins type=\"both\"><left-margin>{m:.2}</left-margin><right-margin>{m:.2}</right-margin><top-margin>{m:.2}</top-margin><bottom-margin>{m:.2}</bottom-margin></page-margins></page-layout>",
+        tenths(height),
+        tenths(width),
+    );
+    let root = text.find("<score-partwise").or_else(|| text.find("<score-timewise"))?;
+    let mut out = text.to_string();
+    match out.find("<defaults") {
+        None => {
+            let at = ["<credit", "<part-list"].iter().filter_map(|t| out.get(root..).and_then(|x| x.find(t))).min()? + root;
+            out.insert_str(at, &format!("<defaults>{scaling}{layout}</defaults>\n  "));
+        }
+        Some(start) => {
+            let rest = out.get(start..)?;
+            let open = rest.find('>')? + 1;
+            let end = if rest.get(..open)?.ends_with("/>") { open } else { rest.find("</defaults>")? + "</defaults>".len() };
+            let block = rest.get(..end)?;
+            let mut kept = String::new();
+            if !block.ends_with("/>") {
+                for (name, range) in children(block)? {
+                    if name != "scaling" && name != "page-layout" {
+                        kept.push_str(block.get(range)?);
+                    }
+                }
+            }
+            out.replace_range(start..start + end, &format!("<defaults>{scaling}{layout}{kept}</defaults>"));
+        }
+    }
+    Some(out)
+}
+
+/// Where music can be added at the end of a measure (before its closing bar line), and how
+/// far into the measure the file's cursor stands there, in the file's own count.
+pub(crate) fn cursor(text: &str, part: usize, index: usize) -> Option<(usize, u64)> {
+    let range = measure_ranges(text)?.into_iter().nth(part)?.into_iter().nth(index)?;
+    let measure = text.get(range.clone())?;
+    let mut at = 0u64;
+    let mut end = measure.rfind("</measure>")?;
+    for (name, child) in children(measure)? {
+        let inside = measure.get(child.clone())?;
+        let duration = || value(inside, "duration").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0);
+        match name.as_str() {
+            "note" if !inside.contains("<chord") => at = at.saturating_add(duration()),
+            "forward" => at = at.saturating_add(duration()),
+            "backup" => at = at.saturating_sub(duration()),
+            "barline" if !inside.contains("location=\"left\"") && !inside.contains("location='left'") => end = end.min(child.start),
+            _ => {}
+        }
+    }
+    Some((range.start + end, at))
+}
+
+/// Puts the ending `number` over the measures `first` to `last` of every part, or takes it
+/// away if one of that number starts at `first`. Says which it did: true where it was put.
+pub(crate) fn toggle_ending(text: &str, first: usize, last: usize, number: u8) -> Option<(String, bool)> {
+    let parts = measure_ranges(text)?;
+    let top = parts.first()?;
+    let measure_at = |i: usize| top.get(i).and_then(|r| text.get(r.clone()));
+    let ending_on = |i: usize, left: bool| {
+        let measure = measure_at(i)?;
+        barline_at(measure, left).and_then(|r| measure.get(r)).filter(|b| b.contains("<ending"))
+    };
+    measure_at(first)?;
+    let there = ending_on(first, true).is_some_and(|b| b.contains(&format!("number=\"{number}\"")));
+    // The ending that stands there closes at the first right barline that says so.
+    let last = if there { (first..top.len()).find(|&i| ending_on(i, false).is_some()).unwrap_or(first) } else { last.max(first) };
+    let kind = if number == 1 { "stop" } else { "discontinue" };
+    let change = |measure: &mut String, left: bool| {
+        if there {
+            take_ending(measure, left)
+        } else {
+            let kind = if left { "start" } else { kind };
+            put_ending(measure, left, &format!("<ending number=\"{number}\" type=\"{kind}\"/>"))
+        }
+    };
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        // The later measure first, so that the earlier one stays where it was.
+        let sides: &[(usize, &[bool])] = if first == last { &[(first, &[false, true])] } else { &[(last, &[false]), (first, &[true])] };
+        for &(index, lefts) in sides {
+            let range = measures.get(index)?;
+            let mut measure = text.get(range.clone())?.to_string();
+            for &left in lefts {
+                change(&mut measure, left)?;
+            }
+            out.replace_range(range.clone(), &measure);
+        }
+    }
+    Some((out, !there))
 }
