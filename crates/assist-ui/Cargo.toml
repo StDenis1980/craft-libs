@@ -1,0 +1,26 @@
+[package]
+name = "craft-assist-ui"
+description = "The built-in assistant's egui parts for the Craft apps: prompt bar, side panel, proposal bar, approval and consent cards, and the Settings › AI section"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { workspace = true }
+craft-assist = { workspace = true }
+# `SecretString` for the key field: the typed key goes straight to the key store.
+craft-ai-core = { workspace = true }
+
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
