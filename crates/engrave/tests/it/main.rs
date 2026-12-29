@@ -717,3 +717,18 @@ fn lettering_that_lies_on_lettering_is_found() {
     }
     assert_eq!(craft_engrave::crowded(&pages), vec![(0, head.note)]);
 }
+
+#[test]
+fn marks_on_one_note_stand_apart_with_the_dot_nearest() {
+    let high = "<note><pitch><step>A</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><notations>\
+        <fermata/><ornaments><mordent/></ornaments><articulations><strong-accent/><staccato/></articulations></notations></note>";
+    let xml = format!(
+        "<score-partwise><part-list><score-part id=\"P1\"><part-name>F</part-name></score-part></part-list><part id=\"P1\">\
+         <measure number=\"1\"><attributes><divisions>1</divisions></attributes>{high}</measure></part></score-partwise>"
+    );
+    let score = import_musicxml(xml.as_bytes()).unwrap().score;
+    let pages = engrave(&score, &Options::default()).unwrap();
+    // Staccato, marcato, mordent and fermata, each higher than the one before by a clear step.
+    let heights: Vec<f32> = ['\u{E4A2}', '\u{E4AC}', '\u{E56D}', '\u{E4C0}'].iter().map(|code| glyphs(&pages, *code)[0].1).collect();
+    assert!(heights.windows(2).all(|pair| pair[0] - pair[1] >= 0.7), "{heights:?}");
+}

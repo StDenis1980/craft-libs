@@ -543,7 +543,7 @@ pub(crate) fn rescale(text: &str, part: usize, by: u64) -> Option<String> {
 /// The element of `<notations>` a mark is written in.
 pub(crate) fn mark_group(mark: &str) -> &'static str {
     match mark {
-        "trill-mark" => "ornaments",
+        "trill-mark" | "turn" | "inverted-turn" | "mordent" | "inverted-mordent" => "ornaments",
         "up-bow" | "down-bow" => "technical",
         _ => "articulations",
     }

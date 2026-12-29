@@ -605,6 +605,13 @@ fn endings_go_over_the_passage_and_come_off_again() {
 
 #[test]
 fn bowing_trill_breath_and_rehearsal_marks_go_on_and_off() {
+    for ornament in ["turn", "inverted-turn", "mordent", "inverted-mordent"] {
+        let mut editor = Editor::open(SCORE.into()).unwrap();
+        editor.toggle_mark(at(0, 0), ornament).unwrap();
+        assert!(text(&editor).contains(&format!("<ornaments><{ornament}/></ornaments>")), "{ornament}");
+        editor.toggle_mark(at(0, 0), ornament).unwrap();
+        assert_eq!(text(&editor), SCORE, "{ornament}");
+    }
     let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>"#;
     let mut editor = Editor::open(xml.as_bytes().to_vec()).unwrap();
     let note = NoteRef { part: 0, measure: 0, note: 0 };
@@ -695,6 +702,53 @@ fn a_new_meter_counts_the_notes_again_and_ties_what_crosses_a_bar_line() {
     assert_eq!(text(&editor), SCORE);
 }
 
+#[test]
+fn a_run_of_notes_is_changed_copied_and_cleared_as_one_step() {
+    let note = |step: &str, extra: &str| {
+        format!("<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type>{extra}</note>")
+    };
+    let chord = "<note><chord/><pitch><step>A</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+    let first = format!(
+        "{}{}{chord}{}{}",
+        note("C", ""),
+        note("D", ""),
+        note("E", "<notations><articulations><accent/></articulations></notations>"),
+        note("F", "")
+    );
+    let rest = "<note><rest/><duration>4</duration><voice>1</voice></note>";
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>{first}</measure><measure number="2">{rest}</measure></part></score-partwise>"#
+    );
+    let mut editor = craft_notation::Editor::open(xml.into_bytes()).unwrap();
+    let pitches = |editor: &craft_notation::Editor, measure: usize| {
+        let measure = &editor.import().score.parts[0].measures[measure];
+        measure.events.iter().map(|e| e.notes.iter().filter_map(|n| n.pitch).map(|p| p.midi()).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let at = |measure, note| craft_notation::NoteRef { part: 0, measure, note };
+    // From the chord to the E.
+    let (from, to) = (at(0, 1), at(0, 3));
+    assert_eq!(editor.run(to, from), [from, to]);
+    assert!(!editor.whole_measures(from, to) && editor.whole_measures(at(0, 0), at(0, 4)));
+
+    let phrase = editor.copy_notes(from, to).unwrap();
+    editor.paste_notes(at(1, 0), &phrase).unwrap();
+    assert_eq!(pitches(&editor, 1)[..2], [vec![62, 69], vec![64]]);
+    assert_eq!(editor.import().score.parts[0].measures[1].events[1].articulations, ["accent"]);
+
+    editor.change_pitches(from, to, craft_notation::PitchChange::Step(1)).unwrap();
+    assert_eq!(pitches(&editor, 0), [vec![60], vec![64, 71], vec![65], vec![65]]);
+    editor.delete_notes(from, to).unwrap();
+    assert_eq!(pitches(&editor, 0), [vec![60], vec![], vec![], vec![65]]);
+    assert!(editor.undo().unwrap() && editor.undo().unwrap() && editor.undo().unwrap(), "one step each");
+    assert!(!editor.can_undo());
+
+    // What cannot be written whole changes nothing.
+    let long = editor.copy_notes(at(0, 0), at(0, 4)).unwrap();
+    assert!(editor.paste_notes(at(0, 3), &long).is_ok(), "it runs on into the next measure");
+    assert!(editor.undo().unwrap());
+    assert_eq!(pitches(&editor, 0)[0], [60]);
+}
+
 /// A damaged meter or unit of time refuses the change; it never panics.
 #[test]
 fn a_new_meter_over_a_damaged_old_one_is_refused() {
@@ -710,4 +764,75 @@ fn a_new_meter_over_a_damaged_old_one_is_refused() {
     }
     let mut editor = craft_notation::Editor::open(score.into_bytes()).unwrap();
     assert!(editor.set_meter(0, 3, 0).is_err());
+}
+
+/// What the program does not show is somebody's work too: editing must leave it in the file.
+#[test]
+fn edits_keep_what_they_do_not_touch() {
+    let kept = [
+        "<work-title>Kept title</work-title>",
+        "<software>Another editor 7</software>",
+        "<millimeters>7.1</millimeters>",
+        "<credit-words>Kept credit</credit-words>",
+        "<measure-numbering>system</measure-numbering>",
+        r#"<sound tempo="96"/>"#,
+        "<fingering>3</fingering>",
+        r##"<notehead color="#FF0000">normal</notehead>"##,
+        "<midi-program>74</midi-program>",
+        "<footnote>Kept footnote</footnote>",
+    ];
+    let note = |step: &str, extra: &str| {
+        format!("<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type>{extra}</note>")
+    };
+    let score = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><work><work-title>Kept title</work-title></work><identification><encoding><software>Another editor 7</software></encoding></identification>
+<defaults><scaling><millimeters>7.1</millimeters><tenths>40</tenths></scaling></defaults><credit page="1"><credit-words>Kept credit</credit-words></credit>
+<part-list><score-part id="P1"><part-name>Flute</part-name><score-instrument id="I1"><instrument-name>Flute</instrument-name></score-instrument><midi-instrument id="I1"><midi-program>74</midi-program></midi-instrument></score-part></part-list>
+<part id="P1">
+<measure number="1"><print><measure-numbering>system</measure-numbering></print><attributes><footnote>Kept footnote</footnote><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><sound tempo="96"/>{}{}{}{}</measure>
+<measure number="2">{}<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note><note><rest/><duration>2</duration><voice>1</voice><type>half</type></note></measure>
+<measure number="3"><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure>
+</part></score-partwise>
+"##,
+        note("C", "<notations><technical><fingering>3</fingering></technical></notations>"),
+        note("D", ""),
+        note("E", ""),
+        note("F", ""),
+        note("G", "").replace("</type>", r##"</type><notehead color="#FF0000">normal</notehead>"##),
+    );
+    let mut editor = Editor::open(score.into_bytes()).unwrap();
+    let check = |editor: &Editor, after: &str| {
+        let saved = String::from_utf8(editor.save().unwrap()).unwrap();
+        for text in kept {
+            assert!(saved.contains(text), "{after} lost {text}\n{saved}");
+        }
+    };
+    let flute = &craft_notation::INSTRUMENTS[0];
+    type Op = Box<dyn Fn(&mut Editor) -> Result<(), craft_notation::EditError>>;
+    let edits: Vec<(&str, Op)> = vec![
+        ("pitch", Box::new(|e| e.change_pitch(at(0, 0), PitchChange::Octave(1)))),
+        ("write", Box::new(|e| e.write(at(0, 1), Step::A, None))),
+        ("length", Box::new(|e| e.set_length(at(0, 2), NoteValue::Eighth, 0))),
+        ("dynamic", Box::new(|e| e.set_dynamic(at(0, 0), Some("f")))),
+        ("lyric", Box::new(|e| e.set_lyric(at(0, 0), "la"))),
+        ("chord symbol", Box::new(|e| e.set_chord_symbol(at(0, 0), "Am"))),
+        ("mark", Box::new(|e| e.toggle_mark(at(0, 0), "accent"))),
+        ("words", Box::new(|e| e.set_text_above(at(0, 0), "dolce"))),
+        ("key", Box::new(|e| e.set_key(0, 0, 2))),
+        ("clef", Box::new(|e| e.set_clef(0, 1, 1, "F", 4))),
+        ("transpose", Box::new(|e| e.transpose(2, None))),
+        ("title and composer", Box::new(|e| e.set_composer("A. Person"))),
+        ("a new measure", Box::new(|e| e.append_measure())),
+        ("a measure put in", Box::new(|e| e.insert_measure(2))),
+        ("a measure taken out", Box::new(|e| e.delete_measure(2))),
+        ("a new part", Box::new(|e| e.add_part(flute, "Flute 2"))),
+        ("the new part removed", Box::new(|e| e.remove_part(1))),
+        ("repeat", Box::new(|e| e.toggle_repeat(1, false))),
+        ("delete", Box::new(|e| e.delete(at(0, 1)))),
+    ];
+    for (name, edit) in edits {
+        edit(&mut editor).unwrap_or_else(|error| panic!("{name}: {error}"));
+        check(&editor, name);
+    }
 }
