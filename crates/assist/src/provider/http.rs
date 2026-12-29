@@ -32,6 +32,8 @@ impl UreqTransport {
     pub fn new() -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // A redirect would resend the document text and the key to wherever it points.
+            .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_send_request(Some(Duration::from_secs(30)))
             .timeout_send_body(Some(Duration::from_secs(60)))
@@ -58,7 +60,7 @@ fn network(e: ureq::Error) -> TransportError {
 
 fn check_status(resp: ureq::http::Response<ureq::Body>) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
     let status = resp.status().as_u16();
-    if status < 400 {
+    if status < 300 {
         return Ok(resp);
     }
     let body = resp.into_body().into_with_config().limit(MAX_ERROR_BODY).read_to_string().unwrap_or_default();
@@ -125,6 +127,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, ["data: a", "", "data: b"]);
+    }
+
+    #[test]
+    fn a_redirect_is_an_error_and_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere_addr = elsewhere.local_addr().unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/chat/completions", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            let reply = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{elsewhere_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            conn.write_all(reply.as_bytes()).unwrap();
+        });
+        let result = UreqTransport::new().post_json(&url, &[("x-api-key".into(), "secret".into())], &serde_json::json!({"text": "document"}));
+        handle.join().unwrap();
+        let reached = elsewhere.accept().is_ok();
+        assert!(matches!(result, Err(TransportError::Status(HttpError { status: 307, .. }))), "{result:?}");
+        assert!(!reached, "the redirect target was never contacted");
     }
 
     #[test]
