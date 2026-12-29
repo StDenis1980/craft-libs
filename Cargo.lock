@@ -2093,6 +2093,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-assist-ui"
+version = "0.1.0"
+dependencies = [
+ "craft-ai-core",
+ "craft-assist",
+ "egui",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-assuan"
 version = "0.1.0"
 dependencies = [

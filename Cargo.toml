@@ -54,6 +54,7 @@ craft-cdr = { path = "crates/cdr" }
 craft-ai = { path = "crates/ai" }
 craft-ai-core = { path = "crates/ai-core" }
 craft-assist = { path = "crates/assist" }
+craft-assist-ui = { path = "crates/assist-ui" }
 craft-anicraft-format = { path = "crates/anicraft-format" }
 craft-pdf = { path = "crates/pdf", version = "=0.1.0" }
 craft-pe = { path = "crates/pe" }

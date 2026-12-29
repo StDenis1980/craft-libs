@@ -11,6 +11,7 @@
 //! | [`tools`] | the app's tools, their [`Effect`](tools::Effect) and the [`Policy`] for each |
 //! | [`workspace`] | [`Workspace`] and [`Proposal`]: edits on a copy, accepted as one undo step |
 //! | [`settings`] | connections, presets, consent, the monthly ledger, the [`KeyStore`] |
+//! | [`session`] | [`Session`]: one request from start to proposal, for a panel or a CLI |
 //! | [`assistant`] | [`Assistant`]: the checks every request passes, and the connection check |
 //!
 //! Nothing here depends on egui; the panel, prompt bar and settings section are craft-assist-ui.
@@ -24,15 +25,17 @@ pub mod assistant;
 pub mod error;
 pub mod message;
 pub mod provider;
+pub mod session;
 pub mod settings;
 pub mod tools;
 pub mod workspace;
 
 pub use agent::{AppInfo, Approval, Ask, Chip, Limits, Outcome, Run, RunConfig, Status, ToolOutcome, ToolRecord, run_blocking};
-pub use assistant::Assistant;
+pub use assistant::{Assistant, CheckReport, Checker};
 pub use error::{AssistError, ErrorKind};
 pub use message::{ChatReply, ChatRequest, Delta, Message, Part, Role, Stop, ToolCall, ToolSpec, Usage};
 pub use provider::{Cancel, ChatProvider, Check};
+pub use session::{Session, Update};
 pub use settings::{ApiKind, AssistSettings, ConnectionConfig, KeyStore, MemoryKeys, PRESETS, Preset, ToolSupport};
 pub use tools::{Policy, ToolInfo};
 pub use workspace::{Change, Proposal, Workspace, undo_label};

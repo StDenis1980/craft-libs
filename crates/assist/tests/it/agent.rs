@@ -248,3 +248,59 @@ fn a_threaded_run_finishes_while_the_caller_keeps_polling() {
     let outcome = done(settle(&mut run, &mut draft));
     assert_eq!(outcome.reply, "read it");
 }
+
+fn settle_session(session: &mut craft_assist::Session<Doc>, editor: &mut Editor, small: bool) -> craft_assist::Update {
+    for _ in 0..200 {
+        match session.poll(editor, &|_| small) {
+            craft_assist::Update::Working => std::thread::sleep(std::time::Duration::from_millis(5)),
+            other => return other,
+        }
+    }
+    panic!("the session did not settle");
+}
+
+#[test]
+fn a_refined_proposal_keeps_the_first_edits_and_is_accepted_once() {
+    let mut editor = Editor { doc: Doc::new(&["hi there", "second"]), undo: Vec::new() };
+    let mut draft = editor.draft().unwrap();
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Turn::calls(&[("set_paragraph", r#"{"index":0,"text":"Good afternoon."}"#)]),
+        Turn::text("Formal now."),
+        Turn::calls(&[("set_paragraph", r#"{"index":1,"text":"Second."}"#)]),
+        Turn::text("And the second one."),
+    ]));
+    let run = run_with(&provider, Policy::default(), Limits::default(), &ask("make it formal"), &mut draft);
+    let mut session = craft_assist::Session::from_run(run, draft, undo_label("Assistant", "make it formal"), false);
+
+    assert_eq!(settle_session(&mut session, &mut editor, false), craft_assist::Update::Proposal);
+    assert!(session.refine("the second paragraph too"));
+    assert!(session.proposal().is_none(), "the proposal went back to being the draft");
+    assert_eq!(settle_session(&mut session, &mut editor, false), craft_assist::Update::Proposal);
+    let changes = session.proposal().map(|p| p.changes.len()).unwrap_or(0);
+    assert!(changes >= 2, "both edits are in the refined proposal");
+    assert_eq!(editor.doc.paragraphs[0], "hi there");
+
+    session.accept(&mut editor).unwrap();
+    assert_eq!(editor.doc.paragraphs, vec!["Good afternoon.".to_string(), "Second.".to_string()]);
+    assert_eq!(editor.undo.len(), 1, "one undo step for the whole conversation");
+}
+
+#[test]
+fn small_edits_skip_the_proposal_only_when_the_person_chose_it() {
+    for apply_small in [false, true] {
+        let mut editor = Editor { doc: Doc::new(&["teh cat"]), undo: Vec::new() };
+        let mut draft = editor.draft().unwrap();
+        let provider =
+            Arc::new(ScriptedProvider::new(vec![Turn::calls(&[("set_paragraph", r#"{"index":0,"text":"the cat"}"#)]), Turn::text("Fixed a typo.")]));
+        let run = run_with(&provider, Policy::default(), Limits::default(), &ask("fix typos"), &mut draft);
+        let mut session = craft_assist::Session::from_run(run, draft, "Assistant: fix typos".into(), apply_small);
+        let update = settle_session(&mut session, &mut editor, true);
+        if apply_small {
+            assert_eq!(update, craft_assist::Update::Applied);
+            assert_ne!(editor.doc.paragraphs[0], "teh cat");
+        } else {
+            assert_eq!(update, craft_assist::Update::Proposal);
+            assert_eq!(editor.doc.paragraphs[0], "teh cat");
+        }
+    }
+}
