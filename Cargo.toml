@@ -281,6 +281,7 @@ craft-sniff = { path = "crates/sniff" }
 craft-tar = { path = "crates/tar" }
 craft-format = { path = "crates/format" }
 craft-mcp-server = { path = "crates/mcp-server" }
+craft-agent-connect = { path = "crates/agent-connect" }
 craft-epub = { path = "crates/epub" }
 craft-ews = { path = "crates/ews" }
 craft-video = { path = "crates/video" }
