@@ -13,8 +13,9 @@ result as a proposal and accepts it as one undo step, or rejects it.
 | `agent` | `Run`: a state machine the app polls each frame. Model turns run on a worker thread; tool calls run on the caller's thread against the draft. Limits on turns, tool calls and result size; cancellation; follow-ups ("Refine…") on the same draft. |
 | `tools` | The app's MCP tool definitions read as `ToolInfo` with their `Effect`, and the `Policy`: reading runs at once, editing runs on the draft, replacing the document or touching files asks, hidden tools (send, delete, publish) are never offered. |
 | `workspace` | `Workspace` (the app's adapter: make a draft, describe the changes, accept as one undo step) and `Proposal`. |
+| `session` | `Session`: one request from start to proposal for a panel or a CLI: the run, its draft, the proposal; refine on the same draft; small edits applied at once when the person chose that. |
 | `settings` | Connections, presets, consent per connection and address, the monthly token ledger and limit, the settings file shared by every app, and `KeyStore` (`OsKeyring` with the `keyring` feature, `MemoryKeys` for tests). |
-| `assistant` | `Assistant`: every check a request passes before anything is sent (on, connection chosen, consent, limit, key), the connection check and the tool-use probe. |
+| `assistant` | `Assistant`: every check a request passes before anything is sent (on, connection chosen, consent, limit, key), the connection check and the tool-use probe (`Checker`, which runs off the UI thread and picks the first listed model when none is chosen). |
 
 ## Rules it keeps
 

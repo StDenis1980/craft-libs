@@ -81,11 +81,62 @@ impl Assistant {
         self.provider_for(conn)?.check()
     }
 
+    /// A connection check that can run on another thread: it lists the models, takes the first
+    /// one when `conn` names none, and asks that model to call a trivial tool. Sends one short
+    /// fixed prompt and no document text.
+    pub fn checker(&self, conn: &ConnectionConfig) -> Result<Checker, AssistError> {
+        let key = if conn.needs_key { self.keys.get(&conn.id)? } else { None };
+        let mut listing = conn.clone();
+        if listing.model.trim().is_empty() {
+            // Listing models needs no model; any name builds the provider.
+            listing.model = "-".into();
+        }
+        listing.provider(key.clone(), Arc::clone(&self.transport))?;
+        Ok(Checker { conn: conn.clone(), key, transport: Arc::clone(&self.transport) })
+    }
+
     /// Asks the model of `conn` to call a trivial tool, to learn whether it can use the app's
     /// commands. Sends one short fixed prompt and no document text; it costs a few tokens.
     pub fn probe_tools(&self, conn: &ConnectionConfig) -> Result<bool, AssistError> {
         let provider = self.provider_for(conn)?;
         probe_tools(provider.as_ref())
+    }
+}
+
+/// A connection check, made by [`Assistant::checker`], ready to run off the UI thread.
+pub struct Checker {
+    conn: ConnectionConfig,
+    key: Option<craft_ai_core::SecretString>,
+    transport: Arc<dyn Transport>,
+}
+
+/// What a connection check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckReport {
+    /// Model ids the endpoint lists.
+    pub models: Vec<String>,
+    /// The model checked: the connection's, or the first listed when it named none.
+    pub model: String,
+    /// Whether that model calls tools; `None` when there was no model to ask.
+    pub tools: Option<bool>,
+}
+
+impl Checker {
+    /// Runs the check. Blocks for two requests.
+    pub fn run(self) -> Result<CheckReport, AssistError> {
+        let mut conn = self.conn;
+        let named = !conn.model.trim().is_empty();
+        let listing = if named { conn.clone() } else { ConnectionConfig { model: "-".into(), ..conn.clone() } };
+        let models = listing.provider(self.key.clone(), Arc::clone(&self.transport))?.check()?.models;
+        if !named {
+            conn.model = models.first().cloned().unwrap_or_default();
+        }
+        if conn.model.trim().is_empty() {
+            return Ok(CheckReport { models, model: String::new(), tools: None });
+        }
+        let provider = conn.provider(self.key, self.transport)?;
+        let tools = probe_tools(provider.as_ref())?;
+        Ok(CheckReport { models, model: conn.model, tools: Some(tools) })
     }
 }
 
