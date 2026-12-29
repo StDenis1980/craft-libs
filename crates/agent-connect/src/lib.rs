@@ -211,32 +211,60 @@ impl Plan {
         if self.change == Change::Unchanged {
             return Ok(None);
         }
-        let now = read_optional(&self.path)?;
-        if now != self.before {
-            return Err(Error::Changed);
-        }
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut backup = None;
-        if let Some(text) = &self.before {
-            let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-            name.push(".tinta-backup");
-            let copy = self.path.with_file_name(name);
-            if !copy.exists() {
-                fs::write(&copy, text)?;
-                backup = Some(copy);
-            }
-        }
-        let mut tmp_name = self.path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(".tinta-new");
-        let tmp = self.path.with_file_name(tmp_name);
-        fs::write(&tmp, &self.after)?;
-        fs::rename(&tmp, &self.path).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })?;
-        Ok(backup)
+        write_safely(&self.path, self.before.as_deref(), &self.after)
     }
+}
+
+/// Replaces the file at `path`, which must still hold `before` (`None`: not there yet), with
+/// `after`. The old text is first saved beside it as `<name>.tinta-backup` (once: an older copy is
+/// never overwritten, so the first copy is always the person's own), with the file's permissions.
+/// The new text goes to a temporary file in the same folder, is flushed to disk, and replaces the
+/// file in one step, with the old file's permissions. A link is followed, so the file it points
+/// to is the one that changes. Returns the backup's path, if one was made.
+fn write_safely(path: &Path, before: Option<&str>, after: &str) -> Result<Option<PathBuf>, Error> {
+    use std::io::Write as _;
+    let path = match fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e.into()),
+    };
+    if read_optional(&path)?.as_deref() != before {
+        return Err(Error::Changed);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let permissions = fs::metadata(&path).ok().map(|m| m.permissions());
+    let mut backup = None;
+    if let Some(text) = before {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tinta-backup");
+        let copy = path.with_file_name(name);
+        if !copy.exists() {
+            fs::write(&copy, text)?;
+            if let Some(p) = &permissions {
+                fs::set_permissions(&copy, p.clone())?;
+            }
+            backup = Some(copy);
+        }
+    }
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tinta-new");
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(after.as_bytes())?;
+        file.sync_all()?;
+        if let Some(p) = &permissions {
+            fs::set_permissions(&tmp, p.clone())?;
+        }
+        fs::rename(&tmp, &path)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(backup)
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, Error> {
@@ -289,15 +317,9 @@ pub fn disconnect(path: &Path, name: &str) -> Result<bool, Error> {
     if !removed {
         return Ok(false);
     }
-    let mut name_os = path.file_name().unwrap_or_default().to_os_string();
-    name_os.push(".tinta-backup");
-    let copy = path.with_file_name(name_os);
-    if !copy.exists() {
-        fs::write(&copy, &text)?;
-    }
     let mut out = serde_json::to_string_pretty(&root).map_err(|e| Error::Unreadable(e.to_string()))?;
     out.push('\n');
-    fs::write(path, out)?;
+    write_safely(path, Some(&text), &out)?;
     Ok(true)
 }
 
