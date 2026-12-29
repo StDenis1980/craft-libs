@@ -210,7 +210,18 @@ fn covers(item: &Item) -> (f32, f32, f32, f32) {
         Item::Line { x1, y1, x2, y2, .. } => around(&[(*x1, *y1), (*x2, *y2)]),
         Item::Polygon(points) => around(points),
         Item::Curve { x1, y1, x2, y2, height } => around(&[(*x1, *y1), (*x2, *y2), ((x1 + x2) / 2.0, (y1 + y2) / 2.0 + height)]),
-        Item::Glyph { x, y, scale, .. } => (*x, y - 0.6 * scale, x + 1.2 * scale, y + 0.6 * scale),
+        Item::Glyph { x, y, code, scale } => {
+            // Most signs straddle their baseline; fermatas over a note, trills and bow
+            // strokes, segnos and codas stand on it.
+            let rise = match code {
+                '\u{E4C0}' | '\u{E4C2}' | '\u{E4C4}' | '\u{E4C6}' | '\u{E4C8}' => 1.5,
+                '\u{E566}' => 1.7,
+                '\u{E610}' | '\u{E612}' => 2.0,
+                '\u{E047}' | '\u{E048}' => 3.0,
+                _ => 0.6,
+            };
+            (*x, y - rise * scale, x + 1.2 * scale, y + 0.6 * scale)
+        }
         Item::Text { x, y, size, text, .. } => (*x, y - 0.75 * size, x + text.chars().count() as f32 * 0.5 * size, y + 0.2 * size),
     }
 }
@@ -219,7 +230,7 @@ fn covers(item: &Item) -> (f32, f32, f32, f32) {
 /// `rise` above and `drop` below the baseline lies on nothing already `drawn`.
 fn clear(drawn: &[Item], x: f32, mut y: f32, width: f32, rise: f32, drop: f32, up: bool) -> f32 {
     /// The furthest a mark is moved: beyond this it would read as another staff's.
-    const FAR: f32 = 6.0;
+    const FAR: f32 = 9.0;
     let asked = y;
     let boxes: Vec<_> = drawn.iter().map(covers).filter(|b| b.0 < x + width && b.2 > x).collect();
     // Every move passes one more box, so this ends.
@@ -232,13 +243,13 @@ fn clear(drawn: &[Item], x: f32, mut y: f32, width: f32, rise: f32, drop: f32, u
 
 /// The baseline for a mark that runs under a staff from `x` for `width`, reaching `rise`
 /// above it: `y`, or lower when a sign between the staff's top and `floor` hangs further
-/// down. Lines do not count: a mark that runs across measures passes their barlines.
+/// down, or words and syllables stand there. Lines do not count: a mark that runs across measures passes their barlines.
 fn under(drawn: &[Item], x: f32, y: f32, width: f32, rise: f32, (top, floor): (f32, f32)) -> f32 {
     /// Further than this, the mark would read as another staff's.
     const FAR: f32 = 9.0;
     let lowest = drawn
         .iter()
-        .filter(|i| matches!(i, Item::Glyph { .. }))
+        .filter(|i| matches!(i, Item::Glyph { .. } | Item::Text { .. }))
         .map(covers)
         .filter(|b| b.0 < x + width && b.2 > x && b.3 > top && b.1 < floor)
         .fold(y - rise - 0.2, |low, b| low.max(b.3));
@@ -833,6 +844,11 @@ impl Layout<'_> {
                     let size = lettering(self.score, |t| t.words, 1.7);
                     out.push(Item::Text { x: x + lead * scale, y, size: size * scale, anchor: Anchor::Start, bold: true, italic: false, text });
                 }
+                DirectionKind::Sign(name) => {
+                    let code = if name == "coda" { '\u{E048}' } else { '\u{E047}' };
+                    let y = clear(drawn, x, top - 1.4 * scale, 2.4 * scale, 3.0 * scale, 0.6 * scale, true).max(ceiling + 3.0 * scale);
+                    out.push(Item::Glyph { x, y, code, scale });
+                }
                 DirectionKind::OctaveShift(0) => {
                     if let Some(line) = carry.octaves.remove(&(p, staff)) {
                         line.draw(x.max(line.x + 0.5), true, out);
@@ -884,6 +900,12 @@ impl Layout<'_> {
             let size = self.staves.iter().rev().find(|s| s.part == p).map_or(1.0, |s| s.size);
             let bottom = b + 4.0 * size;
             end_bar(style("right"), right, a, bottom, last, out);
+            // In a group that says so, the barline runs on down to the next part.
+            if self.score.groups.iter().any(|g| g.barline && g.first <= p && p < g.last)
+                && let Some((next, _)) = self.span(tops, p + 1, p + 1)
+            {
+                end_bar(style("right"), right, bottom, next, last, out);
+            }
             for (location, x) in [("right", right), ("left", slot.x)] {
                 let Some(name) = style(location).and_then(|b| b.fermata.as_deref()) else { continue };
                 let below = name.ends_with("-below");
@@ -1137,6 +1159,8 @@ impl Layout<'_> {
         if let (Some(a), Some(b), Some(last)) = (tops.first(), tops.last(), self.staves.last()) {
             out.push(Item::Line { x1: left, y1: *a, x2: left, y2: b + 4.0 * last.size, width: 0.16 });
         }
+        self.group_signs(tops, left, out);
+        let name_x = left - if self.score.groups.is_empty() { 2.0 } else { 2.8 };
         for (&Staff { part: p, number, size, .. }, (y, state)) in self.staves.iter().zip(tops.iter().zip(&carry.states)) {
             sized(*y, size, out, |at, out| {
                 draw_clef(state, left / size + 0.6, at, 1.0, out);
@@ -1155,7 +1179,39 @@ impl Layout<'_> {
             }
             let name = if system == 0 { long_name(part).to_string() } else { short_name(part) };
             if self.score.parts.len() > 1 {
-                out.push(Item::Text { x: left - 2.0, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+                out.push(Item::Text { x: name_x, y: middle + 0.6, size: 1.7, anchor: Anchor::End, bold: false, italic: false, text: name });
+            }
+        }
+    }
+
+    /// The top and bottom of the staves of parts `first` to `last`.
+    fn span(&self, tops: &[f32], first: usize, last: usize) -> Option<(f32, f32)> {
+        let mut rows = self.staves.iter().zip(tops).filter(|(s, _)| (first..=last).contains(&s.part));
+        let (staff, &top) = rows.next()?;
+        let (staff, bottom) = rows.next_back().map_or((staff, top), |(s, &t)| (s, t));
+        Some((top, bottom + 4.0 * staff.size))
+    }
+
+    /// The brackets and braces that join parts, left of the line that joins all staves.
+    fn group_signs(&self, tops: &[f32], left: f32, out: &mut Vec<Item>) {
+        for group in &self.score.groups {
+            let Some((top, bottom)) = self.span(tops, group.first, group.last) else { continue };
+            // Outside the brace of a part with two staves.
+            let braced = self.score.parts.iter().take(group.last + 1).skip(group.first).any(|p| p.staves > 1);
+            let x = left - if braced { 2.1 } else { 0.8 };
+            match group.symbol.as_str() {
+                "bracket" => {
+                    out.push(Item::Line { x1: x, y1: top - 0.1, x2: x, y2: bottom + 0.1, width: 0.45 });
+                    out.push(Item::Glyph { x: x - 0.23, y: top, code: glyph::BRACKET_TOP, scale: 1.0 });
+                    out.push(Item::Glyph { x: x - 0.23, y: bottom, code: glyph::BRACKET_BOTTOM, scale: 1.0 });
+                }
+                "square" => {
+                    for (x1, y1, x2, y2) in [(x, top, x, bottom), (x, top, left, top), (x, bottom, left, bottom)] {
+                        out.push(Item::Line { x1, y1, x2, y2, width: 0.16 });
+                    }
+                }
+                "brace" => out.push(Item::Glyph { x: x - 0.6, y: bottom, code: glyph::BRACE, scale: (bottom - top) / 4.0 }),
+                _ => {}
             }
         }
     }

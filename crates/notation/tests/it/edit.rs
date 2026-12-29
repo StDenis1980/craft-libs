@@ -1,4 +1,4 @@
-use craft_notation::{Editor, NoteRef, NoteValue, PitchChange, Step, import_musicxml};
+use craft_notation::{Editor, MARKS, NoteRef, NoteValue, PitchChange, Step, import_musicxml};
 
 /// G major: F# from the key, then a natural, a second F (natural by the first), and a tie over
 /// the barline.
@@ -407,4 +407,171 @@ fn the_tempo_of_a_removed_top_part_passes_to_the_next() {
     let text = saved(&editor);
     assert!(text.contains("<per-minute>96</per-minute>") && text.contains(r#"tempo="96""#), "{text}");
     assert!(!text.contains("dolce"), "what the part itself said goes with it: {text}");
+}
+
+#[test]
+fn a_mark_is_put_on_a_note_and_taken_off_again() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let plain = editor.save().unwrap();
+    let marks = |e: &Editor| e.import().score.parts[0].measures[0].events[0].articulations.clone();
+    for mark in MARKS {
+        editor.toggle_mark(at(0, 0), mark).unwrap();
+    }
+    assert_eq!(marks(&editor).len(), MARKS.len(), "{:?}", marks(&editor));
+    editor.toggle_mark(at(0, 0), "accent").unwrap();
+    assert!(!marks(&editor).iter().any(|m| m == "accent") && marks(&editor).iter().any(|m| m == "staccato"));
+    for mark in MARKS.into_iter().filter(|m| *m != "accent") {
+        editor.toggle_mark(at(0, 0), mark).unwrap();
+    }
+    assert!(marks(&editor).is_empty(), "{:?}", marks(&editor));
+    assert_eq!(editor.save().unwrap().len(), plain.len(), "nothing is left behind");
+}
+
+#[test]
+fn repeats_and_hairpins_go_on_and_come_off() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let measure = |e: &Editor, m: usize| e.import().score.parts[0].measures[m].clone();
+    for forward in [true, false] {
+        editor.toggle_repeat(0, forward).unwrap();
+    }
+    assert_eq!(measure(&editor, 0).barlines.iter().filter(|b| b.repeat.is_some()).count(), 2);
+    for forward in [true, false] {
+        editor.toggle_repeat(0, forward).unwrap();
+    }
+    assert!(measure(&editor, 0).barlines.is_empty());
+    let marks = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.directions.len()).sum::<usize>();
+    editor.toggle_hairpin(at(0, 0), true).unwrap();
+    assert_eq!(marks(&editor), 2, "a start and a stop");
+    editor.toggle_hairpin(at(0, 0), true).unwrap();
+    assert_eq!(marks(&editor), 0);
+}
+
+#[test]
+fn a_copied_measure_replaces_the_music_of_another_and_leaves_its_ties_behind() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let clip = editor.copy_measures(0, 0, 0).unwrap();
+    editor.paste_measures(0, 1, &clip).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    let sounding = |m: usize| measures[m].events.iter().map(|e| e.notes.iter().filter_map(|n| n.pitch).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(sounding(0), sounding(1));
+    assert!(measures[1].events.iter().flat_map(|e| &e.notes).all(|n| !n.tie_start && !n.tie_stop));
+    assert!(editor.undo().unwrap());
+    assert_eq!(editor.import().score.parts[0].measures[1].events.len(), 1);
+    // Two measures keep the tie between them, and need two to go to.
+    let both = editor.copy_measures(0, 0, 1).unwrap();
+    assert!(editor.paste_measures(0, 1, &both).is_err());
+    editor.paste_measures(0, 0, &both).unwrap();
+    assert!(editor.import().score.parts[0].measures[0].events.iter().flat_map(|e| &e.notes).any(|n| n.tie_start));
+}
+
+#[test]
+fn a_measure_put_in_or_taken_out_leaves_the_signatures_at_the_start() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let meters = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.changes.len()).collect::<Vec<_>>();
+    let notes = |e: &Editor| e.import().score.parts[0].measures.iter().map(|m| m.events.iter().map(|e| e.notes.len()).sum()).collect::<Vec<usize>>();
+    let (before_changes, before) = (meters(&editor), notes(&editor));
+    editor.insert_measure(0).unwrap();
+    assert_eq!(notes(&editor)[0], 0);
+    assert_eq!(notes(&editor)[1..], before[..]);
+    assert_eq!(meters(&editor)[0], before_changes[0]);
+    let parts = &editor.import().score.parts[0];
+    assert!(parts.measures.iter().flat_map(|m| &m.events).flat_map(|e| &e.notes).filter(|n| n.tie_start).count() == 1);
+    editor.delete_measure(0).unwrap();
+    assert_eq!(notes(&editor), before);
+    assert_eq!(meters(&editor), before_changes);
+    editor.delete_measure(0).unwrap();
+    assert!(editor.import().score.parts[0].measures[0].events.iter().flat_map(|e| &e.notes).all(|n| !n.tie_stop));
+}
+
+#[test]
+fn words_and_a_tempo_stand_over_a_note_and_come_off_again() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let note = at(0, 0);
+    let original = editor.save().unwrap();
+    editor.set_text_above(note, "dolce & calm").unwrap();
+    editor.set_tempo(note, "Allegro 120").unwrap();
+    assert_eq!(editor.text_above(note), "dolce & calm");
+    assert_eq!(editor.tempo(note), "Allegro 120");
+    editor.set_tempo(note, "96").unwrap();
+    assert_eq!(editor.tempo(note), "96");
+    assert_eq!(editor.text_above(note), "dolce & calm");
+    editor.set_tempo(note, "").unwrap();
+    editor.set_text_above(note, "").unwrap();
+    assert_eq!(editor.save().unwrap(), original);
+}
+
+#[test]
+fn a_measure_goes_into_a_file_that_quotes_with_apostrophes() {
+    let mut editor = Editor::open(SCORE.replace('"', "'").into()).unwrap();
+    editor.insert_measure(1).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    assert_eq!(measures.iter().map(|m| m.number.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+}
+
+#[test]
+fn title_composer_clef_and_pickup_can_be_changed_after_the_score_is_made() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    editor.set_title("Spring & autumn").unwrap();
+    editor.set_composer("A. Nobody").unwrap();
+    assert_eq!(editor.import().score.title, "Spring & autumn");
+    assert_eq!(editor.import().score.composer, "A. Nobody");
+    editor.set_title("Winter").unwrap();
+    assert_eq!(editor.import().score.title, "Winter");
+
+    editor.set_clef(0, 1, 1, "F", 4).unwrap();
+    assert_eq!(editor.clef(0, 1, 1), Some(("F".to_string(), 4)));
+    assert_ne!(editor.clef(0, 0, 1), Some(("F".to_string(), 4)));
+
+    assert!(editor.set_pickup(1).is_err(), "the first measure has notes");
+    editor.insert_measure(0).unwrap();
+    editor.set_pickup(1).unwrap();
+    let measures = &editor.import().score.parts[0].measures;
+    assert!(measures[0].implicit);
+    assert_eq!(measures.iter().map(|m| m.number.as_str()).collect::<Vec<_>>(), ["0", "1", "2"]);
+    editor.set_pickup(0).unwrap();
+    assert_eq!(editor.import().score.parts[0].measures[0].number, "1");
+}
+
+#[test]
+fn a_transposed_score_keeps_its_spelling_and_comes_back() {
+    let mut editor = Editor::open(SCORE.into()).unwrap();
+    let pitches = |e: &Editor| {
+        let measures = &e.import().score.parts[0].measures;
+        measures.iter().flat_map(|m| &m.events).flat_map(|e| &e.notes).filter_map(|n| n.pitch).collect::<Vec<_>>()
+    };
+    let before = pitches(&editor);
+    // G major up a tone is A major: the F♯ implied there becomes a G♯, the written F♮ a G♮.
+    editor.transpose(2, None).unwrap();
+    let after = pitches(&editor);
+    assert!(after.iter().zip(&before).all(|(a, b)| midi(a) == midi(b) + 2.0));
+    assert_eq!(after[0].step, craft_notation::Step::G);
+    editor.transpose(-2, None).unwrap();
+    assert_eq!(pitches(&editor), before);
+}
+
+fn midi(p: &craft_notation::Pitch) -> f32 {
+    use craft_notation::Step::{A, B, C, D, E, F, G};
+    let natural = [(C, 0.0), (D, 2.0), (E, 4.0), (F, 5.0), (G, 7.0), (A, 9.0), (B, 11.0)];
+    f32::from(p.octave) * 12.0 + natural.iter().find(|n| n.0 == p.step).map_or(0.0, |n| n.1) + p.alter
+}
+
+#[test]
+fn one_part_is_transposed_alone() {
+    let part = |id: &str| {
+        format!(
+            r#"<part id="{id}"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part>"#
+        )
+    };
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part><score-part id="P2"><part-name>B</part-name></score-part></part-list>{}{}</score-partwise>"#,
+        part("P1"),
+        part("P2")
+    );
+    let mut editor = Editor::open(xml.into_bytes()).unwrap();
+    editor.transpose(2, Some(1)).unwrap();
+    let text = String::from_utf8(editor.save().unwrap()).unwrap();
+    let (first, second) = text.split_once(r#"<part id="P2">"#).unwrap();
+    assert!(first.contains("<step>C</step>") && first.contains("<fifths>0</fifths>"));
+    assert!(second.contains("<step>D</step>") && second.contains("<fifths>2</fifths>"));
+    assert!(editor.transpose(2, Some(2)).is_err());
 }

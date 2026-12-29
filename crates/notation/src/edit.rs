@@ -9,11 +9,14 @@ use std::ops::Range;
 
 use craft_xml::Options;
 
+use crate::clip::{self, Clip};
 use crate::measures;
 use crate::musicxml::{MAX_SCORE_BYTES, MXL_LIMITS, root_file};
 use crate::parts;
 use crate::signs;
+use crate::signs::CLEFS;
 use crate::template::Instrument;
+use crate::transpose;
 use crate::words;
 use crate::xml::{self, NoteXml};
 use crate::{ChangeKind, Event, Import, Measure, NoteValue, Part, Pitch, Step, Time, import_musicxml};
@@ -38,6 +41,9 @@ fn trim(history: &mut Vec<String>) {
 }
 
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
+/// The articulations and the pause [`Editor::toggle_mark`] writes.
+pub const MARKS: [&str; 5] = ["staccato", "accent", "tenuto", "strong-accent", "fermata"];
+
 /// in measure `measure` of part `part`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NoteRef {
@@ -103,6 +109,20 @@ pub enum EditError {
     TripletInUse,
     #[error("that is not a chord symbol this program knows")]
     UnknownChord,
+    #[error("what was copied has another time signature")]
+    ClipMeter,
+    #[error("what was copied has another number of staves")]
+    ClipStaves,
+    #[error("there are not enough measures left for what was copied")]
+    ClipTooLong,
+    #[error("a score keeps at least one measure")]
+    OnlyMeasure,
+    #[error("a pickup is made of an empty first measure, shorter than the meter")]
+    Pickup,
+    #[error("the score cannot be moved by that much")]
+    Transpose,
+    #[error("a measure with a repeat or an ending cannot be removed")]
+    RepeatMeasure,
 }
 
 pub struct Editor {
@@ -647,6 +667,95 @@ impl Editor {
         self.replace_all(text)
     }
 
+    /// Makes the first measure a pickup of `beats` beats of the meter, or (0) a full one
+    /// again. It must have no notes yet.
+    pub fn set_pickup(&mut self, beats: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::set_pickup(&self.text, beats).ok_or(EditError::Pickup)?;
+        self.replace_all(text)
+    }
+
+    /// The sign and line of the clef of a staff at the start of a measure.
+    pub fn clef(&self, part: usize, measure: usize, staff: u8) -> Option<(String, u8)> {
+        signs::clef_at(&self.text, part, measure, staff)
+    }
+
+    /// Puts one of [`CLEFS`] on a staff from a measure on; the notes keep their pitches.
+    pub fn set_clef(&mut self, part: usize, measure: usize, staff: u8, sign: &str, line: u8) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        if !CLEFS.contains(&(sign, line)) || staff == 0 || staff > staves.max(1) {
+            return Err(EditError::Unwritable);
+        }
+        let text = signs::set_clef(&self.text, part, measure, staff, staves, sign, line).ok_or(EditError::Unwritable)?;
+        self.replace_all(text)
+    }
+
+    /// Gives the score another title.
+    pub fn set_title(&mut self, title: &str) -> Result<(), EditError> {
+        self.set_heading(false, title)
+    }
+
+    /// Names another composer.
+    pub fn set_composer(&mut self, composer: &str) -> Result<(), EditError> {
+        self.set_heading(true, composer)
+    }
+
+    fn set_heading(&mut self, composer: bool, new: &str) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if new.len() > 500 || new.chars().any(char::is_control) {
+            return Err(EditError::Unwritable);
+        }
+        let score = &self.import.score;
+        let old = if composer { &score.composer } else { &score.title };
+        if old.trim() == new.trim() {
+            return Ok(());
+        }
+        let text = signs::set_heading(&self.text, composer, old, new).ok_or(EditError::Unwritable)?;
+        self.replace_all(text)
+    }
+
+    /// Moves every note, key and chord symbol of the score, or of the part `part` alone, by
+    /// `semitones`, as one step.
+    pub fn transpose(&mut self, semitones: i8, part: Option<usize>) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        if semitones == 0 {
+            return Ok(());
+        }
+        let text = Some(semitones).filter(|n| (-24..=24).contains(n)).and_then(|n| transpose::transpose(&self.text, n, part));
+        self.replace_all(text.ok_or(EditError::Transpose)?)
+    }
+
+    /// Puts an empty measure before the measure `index` of every part.
+    pub fn insert_measure(&mut self, index: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::insert(&self.text, index).ok_or(EditError::CannotAdd)?;
+        self.replace_all(text)
+    }
+
+    /// Takes the measure `index` out of every part, notes and all.
+    pub fn delete_measure(&mut self, index: usize) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = measures::delete(&self.text, index).map_err(|e| match e {
+            measures::DeleteError::Only => EditError::OnlyMeasure,
+            measures::DeleteError::Repeat => EditError::RepeatMeasure,
+            measures::DeleteError::Unwritable => EditError::Unwritable,
+        })?;
+        self.replace_all(text)
+    }
+
     /// Removes the last measure, if no part has a note in it.
     pub fn remove_last_measure(&mut self) -> Result<(), EditError> {
         if !self.editable {
@@ -738,6 +847,150 @@ impl Editor {
         let start = edit.note(at.measure, first)?.range.start;
         let text = signs::set_dynamic(&self.text, start, chosen.staff, mark).ok_or(EditError::NoNote)?;
         if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Writes words over the note, such as "dolce"; empty text removes them.
+    pub fn set_text_above(&mut self, at: NoteRef, typed: &str) -> Result<(), EditError> {
+        self.set_above(at, typed, signs::Above::Words)
+    }
+
+    /// Sets the tempo mark at the note: words, quarter notes a minute, or both ("Allegro
+    /// 120"); empty text removes it.
+    pub fn set_tempo(&mut self, at: NoteRef, typed: &str) -> Result<(), EditError> {
+        self.set_above(at, typed, signs::Above::Tempo)
+    }
+
+    /// The words over the note, or nothing.
+    pub fn text_above(&self, at: NoteRef) -> String {
+        self.above(at, signs::Above::Words)
+    }
+
+    /// The tempo mark at the note as it would be typed, or nothing.
+    pub fn tempo(&self, at: NoteRef) -> String {
+        self.above(at, signs::Above::Tempo)
+    }
+
+    /// Where the chord of the note starts in the text, and its staff.
+    fn chord_start(&self, at: NoteRef) -> Result<(usize, u8), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let first = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).min().unwrap_or(at.note);
+        Ok((edit.note(at.measure, first)?.range.start, chosen.staff))
+    }
+
+    fn above(&self, at: NoteRef, kind: signs::Above) -> String {
+        self.chord_start(at).map(|(start, _)| signs::above(&self.text, start, kind)).unwrap_or_default()
+    }
+
+    fn set_above(&mut self, at: NoteRef, typed: &str, kind: signs::Above) -> Result<(), EditError> {
+        if typed.len() > 200 || typed.chars().any(char::is_control) {
+            return Err(EditError::Unwritable);
+        }
+        let (start, staff) = self.chord_start(at)?;
+        let text = signs::set_above(&self.text, start, staff, typed, kind).ok_or(EditError::NoNote)?;
+        if text == self.text { Ok(()) } else { self.replace_all(text) }
+    }
+
+    /// Puts the mark (one of [`MARKS`]) on the note or chord, or takes it away if it is there.
+    pub fn toggle_mark(&mut self, at: NoteRef, mark: &str) -> Result<(), EditError> {
+        if !MARKS.contains(&mark) {
+            return Err(EditError::Unwritable);
+        }
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let event = edit.measure(at.measure)?.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        // Only a fermata can rest on a rest.
+        if event.notes.is_empty() && mark != "fermata" {
+            return Err(EditError::Rest);
+        }
+        let there = event.articulations.iter().any(|name| name == mark || (mark == "fermata" && name.starts_with("fermata")));
+        let chord: Vec<usize> = slots(edit.measure(at.measure)?).iter().filter(|s| s.event == chosen.event).map(|s| s.index).collect();
+        let first = chord.iter().copied().min().unwrap_or(at.note);
+        if there {
+            for index in chord {
+                edit.note(at.measure, index)?.unmark(mark);
+            }
+        } else if mark == "fermata" {
+            edit.note(at.measure, first)?.notate("<fermata/>".into());
+        } else {
+            edit.note(at.measure, first)?.notate(format!("<articulations><{mark}/></articulations>"));
+        }
+        let edits = edit.finish();
+        self.apply(edits)
+    }
+
+    /// The music of a part's measures `first` to `last`, to [`Editor::paste_measures`] elsewhere.
+    pub fn copy_measures(&self, part: usize, first: usize, last: usize) -> Result<Clip, EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        clip::copy(&self.text, part, first, last, staves).ok_or(EditError::NoNote)
+    }
+
+    /// Puts the copied music in place of what the measures from `first` on hold, as one step.
+    /// Ties, slurs and hairpins that led out of the copy are left behind.
+    pub fn paste_measures(&mut self, part: usize, first: usize, clip: &Clip) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let staves = self.import.score.parts.get(part).ok_or(EditError::NoNote)?.staves;
+        let text = clip::paste(&self.text, part, first, staves, clip).map_err(|e| match e {
+            clip::PasteError::Meter => EditError::ClipMeter,
+            clip::PasteError::Staves => EditError::ClipStaves,
+            clip::PasteError::TooLong => EditError::ClipTooLong,
+            clip::PasteError::Unwritable => EditError::Unwritable,
+        })?;
+        self.replace_all(text)
+    }
+
+    /// Starts (`forward`) or ends a repeat at the measure, in every part, or takes it away.
+    pub fn toggle_repeat(&mut self, measure: usize, forward: bool) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = signs::toggle_repeat(&self.text, measure, forward).ok_or(EditError::NoNote)?;
+        self.replace_all(text)
+    }
+
+    /// Opens (`crescendo`) or closes the sound from the note to the next one of its voice; on
+    /// a note where such a hairpin starts, takes it away.
+    pub fn toggle_hairpin(&mut self, at: NoteRef, crescendo: bool) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let line = voice_line(edit.part, at)?;
+        let here = line.iter().position(|n| n.events_note(at)).ok_or(EditError::NoNote)?;
+        let chosen = edit.slot(at)?;
+        let start = line.get(here).ok_or(EditError::NoNote)?;
+        let from = edit.note(start.measure, start.index)?.range.start;
+        let before = self.text.get(..from).ok_or(EditError::NoNote)?.trim_end();
+        let standing = before.strip_suffix("</direction>").and_then(|b| {
+            let open = b.rfind("<direction>").into_iter().chain(b.rfind("<direction ")).max()?;
+            let found = b.get(open..)?;
+            (found.contains("<wedge") && !found.contains("</direction>")).then_some(open..before.len())
+        });
+        if let Some(range) = standing {
+            // Its end is the next direction that stops a wedge.
+            let rest = self.text.get(from..).ok_or(EditError::NoNote)?;
+            let stop = rest.find("<wedge type=\"stop\"").and_then(|i| {
+                let lead = rest.get(..i)?;
+                let open = lead.rfind("<direction>").into_iter().chain(lead.rfind("<direction ")).max()?;
+                let close = i + rest.get(i..)?.find("</direction>")? + "</direction>".len();
+                Some(from + open..from + close)
+            });
+            let mut patches = vec![(range, String::new())];
+            patches.extend(stop.map(|r| (r, String::new())));
+            return self.apply(patches);
+        }
+        let next = line.iter().skip(here + 1).find(|n| !n.rest).ok_or(EditError::NothingToSlur)?;
+        let until = edit.note(next.measure, next.index)?.range.end;
+        let direction = |kind: &str| {
+            format!(
+                "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><staff>{}</staff></direction>",
+                chosen.staff
+            )
+        };
+        let kind = if crescendo { "crescendo" } else { "diminuendo" };
+        self.apply(vec![(from..from, format!("{}\n      ", direction(kind))), (until..until, format!("\n      {}", direction("stop")))])
     }
 
     /// Puts a syllable of the first verse under the note; empty text takes it away. A

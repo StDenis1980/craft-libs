@@ -251,3 +251,301 @@ fn without_loudness(direction: &str) -> String {
     }
     out
 }
+
+/// Starts or ends a repeat at the measure `index` of every part, or takes it away if the first
+/// part has it there.
+pub(crate) fn toggle_repeat(text: &str, index: usize, forward: bool) -> Option<String> {
+    let parts = measure_ranges(text)?;
+    let (location, direction, style) = if forward { ("left", "forward", "heavy-light") } else { ("right", "backward", "light-heavy") };
+    let repeat = |measure: &str| {
+        let found = children(measure)?.into_iter().filter(|c| c.0 == "barline").find_map(|(_, range)| {
+            let bar = measure.get(range.clone())?;
+            children(bar)?.iter().any(|c| c.0 == "repeat").then_some(range)
+        });
+        // The one drawn on this side: its direction says which.
+        Some(found.filter(|r| measure.get(r.clone()).is_some_and(|b| b.contains(direction))))
+    };
+    let there = repeat(text.get(parts.first()?.get(index)?.clone())?)?.is_some();
+    let mut out = text.to_string();
+    for measures in parts.iter().rev() {
+        let range = measures.get(index)?;
+        let mut measure = text.get(range.clone())?.to_string();
+        let bar = children(&measure)?.into_iter().filter(|c| c.0 == "barline").map(|c| c.1).find(|r| {
+            let tag = measure.get(r.clone()).and_then(|b| b.split('>').next()).unwrap_or_default();
+            tag.contains(location) || (!forward && !tag.contains("location="))
+        });
+        match (bar, there) {
+            (Some(bar), true) => {
+                let new = without(measure.get(bar.clone())?, &["repeat", "bar-style"])?;
+                // A barline with nothing left to say is not written.
+                let empty = children(&new)?.is_empty();
+                measure.replace_range(bar, if empty { "" } else { &new });
+            }
+            (None, true) => {}
+            (Some(bar), false) => {
+                let mut new = without(measure.get(bar.clone())?, &["repeat", "bar-style"])?;
+                if new.ends_with("/>") {
+                    new.truncate(new.len() - 2);
+                    new.push_str("></barline>");
+                }
+                // The style comes first and the repeat last.
+                let open = new.find('>')? + 1;
+                new.insert_str(open, &format!("<bar-style>{style}</bar-style>"));
+                let close = new.rfind("</barline>")?;
+                new.insert_str(close, &format!("<repeat direction=\"{direction}\"/>"));
+                measure.replace_range(bar, &new);
+            }
+            (None, false) => {
+                let new = format!("<barline location=\"{location}\"><bar-style>{style}</bar-style><repeat direction=\"{direction}\"/></barline>");
+                if forward {
+                    // Before the music, after the layout instructions.
+                    let first = children(&measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+                    let at = first.or_else(|| measure.rfind("</measure>"))?;
+                    measure.insert_str(at, &format!("{new}\n      "));
+                } else {
+                    let at = measure.rfind("</measure>")?;
+                    measure.insert_str(at, &format!("  {new}\n    "));
+                }
+            }
+        }
+        out.replace_range(range.clone(), &measure);
+    }
+    Some(out)
+}
+
+/// The element `xml` without its children of these names.
+fn without(xml: &str, names: &[&str]) -> Option<String> {
+    let mut out = xml.to_string();
+    for (_, range) in children(xml)?.into_iter().rev().filter(|c| names.contains(&c.0.as_str())) {
+        out.replace_range(range, "");
+    }
+    Some(out)
+}
+
+/// Words over a note, or the tempo mark there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Above {
+    Words,
+    Tempo,
+}
+
+/// Where the direction of that kind stands among those right before the note.
+fn standing_above(text: &str, note: usize, kind: Above) -> Option<Range<usize>> {
+    let mut end = text.get(..note)?.trim_end().len();
+    loop {
+        let before = text.get(..end)?.strip_suffix("</direction>")?;
+        let start = before.rfind("<direction>").into_iter().chain(before.rfind("<direction ")).max()?;
+        let found = before.get(start..)?;
+        // An end tag inside means `start` belongs to an earlier direction.
+        if found.contains("</direction>") {
+            return None;
+        }
+        let tempo = found.contains("<metronome") || found.contains("font-weight=\"bold\"");
+        let words = found.contains("<words") && !found.contains("placement=\"below\"");
+        if match kind {
+            Above::Tempo => tempo,
+            Above::Words => words && !tempo,
+        } {
+            return Some(start..end);
+        }
+        end = before.get(..start)?.trim_end().len();
+    }
+}
+
+/// The text of the elements `<tag …>text</tag>` in `xml`.
+fn inside<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = xml.split_once(&format!("<{tag}"))?.1;
+    Some(rest.split_once('>')?.1.split_once(&format!("</{tag}>"))?.0)
+}
+
+fn unescaped(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The words or the tempo over the note, as they would be typed.
+pub(crate) fn above(text: &str, note: usize, kind: Above) -> String {
+    let Some(found) = standing_above(text, note, kind).and_then(|r| text.get(r)) else { return String::new() };
+    let mut typed = inside(found, "words").map(unescaped).unwrap_or_default();
+    if kind == Above::Tempo
+        && let Some(beats) = inside(found, "per-minute")
+    {
+        typed = format!("{typed} {}", beats.trim()).trim().to_string();
+    }
+    typed
+}
+
+/// The `<direction>` for what was typed. A tempo is words, a number of quarter notes a
+/// minute, or both: "Allegro 120".
+fn above_xml(typed: &str, staff: u8, kind: Above) -> String {
+    let (mut words, mut beats) = (typed, None);
+    if kind == Above::Tempo {
+        let (head, last) = typed.rsplit_once(' ').unwrap_or(("", typed));
+        if let Some(number) = last.parse::<u16>().ok().filter(|n| (10..=600).contains(n)) {
+            (words, beats) = (head.trim(), Some(number));
+        }
+    }
+    let mut xml = String::from("<direction placement=\"above\">");
+    if !words.is_empty() {
+        let bold = if kind == Above::Tempo { " font-weight=\"bold\"" } else { "" };
+        xml.push_str(&format!("<direction-type><words{bold}>{}</words></direction-type>", craft_xml::esc(words)));
+    }
+    if let Some(n) = beats {
+        xml.push_str(&format!("<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{n}</per-minute></metronome></direction-type>"));
+    }
+    xml.push_str(&format!("<staff>{staff}</staff>"));
+    if let Some(n) = beats {
+        xml.push_str(&format!("<sound tempo=\"{n}\"/>"));
+    }
+    xml.push_str("</direction>");
+    xml
+}
+
+/// The text with `typed` over the note, in place of what stood there; nothing typed removes it.
+pub(crate) fn set_above(text: &str, note: usize, staff: u8, typed: &str, kind: Above) -> Option<String> {
+    let typed = typed.trim();
+    let new = (!typed.is_empty()).then(|| above_xml(typed, staff, kind));
+    let mut out = text.to_string();
+    match (standing_above(text, note, kind), new) {
+        (Some(range), Some(new)) => out.replace_range(range, &new),
+        // And the blank that led on to what follows.
+        (Some(range), None) => {
+            let rest = text.get(range.end..)?;
+            out.replace_range(range.start..range.end + rest.len() - rest.trim_start().len(), "");
+        }
+        (None, Some(new)) => out.insert_str(note, &format!("{new}\n      ")),
+        (None, None) => {}
+    }
+    Some(out)
+}
+
+/// The clefs that can be put on a staff: sign and line.
+pub const CLEFS: [(&str, u8); 4] = [("G", 2), ("F", 4), ("C", 3), ("C", 4)];
+
+/// The staff a `<clef>` is for.
+fn clef_staff(clef: &str) -> u8 {
+    let tag = clef.split('>').next().unwrap_or_default();
+    let number = tag.split_once(" number=").and_then(|(_, rest)| rest.get(1..)).and_then(|r| r.split(['"', '\'']).next());
+    number.and_then(|n| n.parse().ok()).unwrap_or(1)
+}
+
+/// The clef in force on a staff at the start of measure `index` of a part.
+pub(crate) fn clef_at(text: &str, part: usize, index: usize, staff: u8) -> Option<(String, u8)> {
+    let measures = measure_ranges(text)?.into_iter().nth(part)?;
+    let mut found = None;
+    for (i, range) in measures.iter().take(index + 1).enumerate() {
+        let measure = text.get(range.clone())?;
+        for (name, range) in children(measure)? {
+            // A change further into the measure looked at comes after its start.
+            if i == index && name == "note" {
+                break;
+            }
+            if name != "attributes" {
+                continue;
+            }
+            let block = measure.get(range)?;
+            for (name, range) in children(block)? {
+                let clef = block.get(range)?;
+                if name == "clef" && clef_staff(clef) == staff {
+                    found = Some((value(clef, "sign")?.to_string(), value(clef, "line")?.parse().ok()?));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The text with the clef of a staff from measure `index` of a part on. Notes keep their
+/// pitches.
+pub(crate) fn set_clef(text: &str, part: usize, index: usize, staff: u8, staves: u8, sign: &str, line: u8) -> Option<String> {
+    let range = measure_ranges(text)?.into_iter().nth(part)?.into_iter().nth(index)?;
+    let measure = text.get(range.clone())?;
+    let number = if staves > 1 { format!(" number=\"{staff}\"") } else { String::new() };
+    let clef = format!("<clef{number}><sign>{sign}</sign><line>{line}</line></clef>");
+    let mut new = measure.to_string();
+    match opening(measure)? {
+        None => {
+            let first = children(measure)?.into_iter().find(|c| c.0 != "print").map(|c| c.1.start);
+            let at = first.or_else(|| measure.rfind("</measure>"))?;
+            new.insert_str(at, &format!("<attributes>{clef}</attributes>\n      "));
+        }
+        Some(block_range) => {
+            let block = measure.get(block_range.clone())?;
+            let inside = children(block)?;
+            let old = inside.iter().find(|c| c.0 == "clef" && block.get(c.1.clone()).is_some_and(|x| clef_staff(x) == staff));
+            let mut edited = block.to_string();
+            match old {
+                Some(old) => edited.replace_range(old.1.clone(), &clef),
+                None => {
+                    const BEFORE: [&str; 8] = ["footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments"];
+                    let next = inside.iter().find(|c| !BEFORE.contains(&c.0.as_str()) && c.0 != "clef").map(|c| c.1.start);
+                    let at = next.or_else(|| block.rfind("</attributes>"))?;
+                    edited.insert_str(at, &clef);
+                }
+            }
+            new.replace_range(block_range, &edited);
+        }
+    }
+    let mut out = text.to_string();
+    out.replace_range(range, &new);
+    Some(out)
+}
+
+/// Where the text of the first `<tag …>` is.
+fn text_of(xml: &str, open: &str, close: &str) -> Option<Range<usize>> {
+    let at = xml.find(open)?;
+    let from = at + xml.get(at..)?.find('>')? + 1;
+    Some(from..from + xml.get(from..)?.find(close)?)
+}
+
+/// The score with another title or composer (`composer`). The words printed on the first
+/// page that were the old one change with it.
+pub(crate) fn set_heading(text: &str, composer: bool, old: &str, new: &str) -> Option<String> {
+    let new = craft_xml::esc(new.trim()).to_string();
+    let mut out = text.to_string();
+    let elements: &[(&str, &str)] = if composer {
+        &[("<creator type=\"composer\"", "</creator>"), ("<creator type='composer'", "</creator>")]
+    } else {
+        &[("<work-title", "</work-title>"), ("<movement-title", "</movement-title>")]
+    };
+    let mut found = false;
+    for (open, close) in elements {
+        if let Some(range) = text_of(&out, open, close) {
+            out.replace_range(range, &new);
+            found = true;
+        }
+    }
+    if !found && !new.is_empty() {
+        // Before the first of what the format puts after it.
+        let root = out.find("<score-partwise")?;
+        let body = root + out.get(root..)?.find('>')? + 1;
+        let first = |tags: &[&str]| tags.iter().filter_map(|t| out.find(t)).min();
+        if composer {
+            let creator = format!("<creator type=\"composer\">{new}</creator>");
+            match text_of(&out, "<identification", "</identification>") {
+                Some(range) => out.insert_str(range.start, &creator),
+                None => {
+                    let at = first(&["<defaults", "<credit", "<part-list"])?;
+                    out.insert_str(at, &format!("<identification>{creator}</identification>\n  "));
+                }
+            }
+        } else {
+            match text_of(&out, "<work>", "</work>") {
+                Some(range) => out.insert_str(range.end, &format!("<work-title>{new}</work-title>")),
+                None => out.insert_str(body, &format!("\n  <work><work-title>{new}</work-title></work>")),
+            }
+        }
+    }
+    let old = old.trim();
+    if !old.is_empty() {
+        let mut from = 0;
+        while let Some(range) = out.get(from..).and_then(|x| text_of(x, "<credit-words", "</credit-words>")) {
+            let range = range.start + from..range.end + from;
+            from = range.end;
+            if out.get(range.clone()).is_some_and(|words| unescaped(words).trim() == old) {
+                from = range.start + new.len();
+                out.replace_range(range, &new);
+            }
+        }
+    }
+    Some(out)
+}

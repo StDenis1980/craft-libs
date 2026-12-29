@@ -401,6 +401,12 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
             out.push(Item::Glyph { x, y, code, scale: p.scale() });
             continue;
         }
+        if let Some(finger) = name.strip_prefix("fingering-") {
+            let y = over(p, top, beam_end) - step - tuplet;
+            out.push(Item::Text { x: p.x + HEAD / 2.0, y, size: 1.4, anchor: Anchor::Middle, bold: false, italic: false, text: finger.to_string() });
+            step += 1.3;
+            continue;
+        }
         // A turned-over fermata hangs under the staff and the note.
         if name.starts_with("fermata") && name.ends_with("-below") {
             let Some(code) = glyph::articulation(name, false) else { continue };

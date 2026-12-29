@@ -567,3 +567,43 @@ fn a_repeat_ends_with_a_heavy_line_though_the_file_names_no_style() {
     let heavy = pages[0].items.iter().filter(|i| matches!(i, Item::Line { width, x1, x2, .. } if *width > 0.4 && x1 == x2)).count();
     assert_eq!(heavy, 2);
 }
+
+#[test]
+fn a_group_of_instruments_gets_a_bracket_and_runs_its_barlines_through() {
+    let part = |id: &str| format!(r#"<part id="{id}"><measure number="1"><note><rest measure="yes"/><duration>4</duration></note></measure></part>"#);
+    let uprights = |barline: &str| {
+        let xml = format!(
+            r#"<score-partwise><part-list><part-group type="start" number="1"><group-symbol>bracket</group-symbol>{barline}</part-group><score-part id="P1"><part-name/></score-part><score-part id="P2"><part-name/></score-part><part-group type="stop" number="1"/></part-list>{}{}</score-partwise>"#,
+            part("P1"),
+            part("P2")
+        );
+        let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+        assert_eq!(glyphs(&pages, '\u{E003}').len(), 1);
+        // The barlines at the right, which are thin upright lines away from the left margin.
+        pages[0]
+            .items
+            .iter()
+            .filter_map(
+                |i| if let Item::Line { x1, y1, y2, x2, width } = i { (x1 == x2 && *x1 > 20.0 && *width < 0.2).then_some(y2 - y1) } else { None },
+            )
+            .count()
+    };
+    assert_eq!(uprights("<group-barline>yes</group-barline>"), uprights("") + 1);
+}
+
+#[test]
+fn a_segno_a_coda_and_a_fingering_are_drawn() {
+    let xml = r#"<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list><part id="P1"><measure number="1">
+        <attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>
+        <direction><direction-type><segno/></direction-type></direction>
+        <note><pitch><step>E</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type>
+            <notations><technical><fingering>3</fingering></technical></notations></note>
+        <direction><direction-type><coda/></direction-type></direction>
+        <note><pitch><step>F</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure></part></score-partwise>"#;
+    let pages = engrave(&import_musicxml(xml.as_bytes()).unwrap().score, &Options::default()).unwrap();
+    let items: Vec<_> = pages.iter().flat_map(|p| &p.items).collect();
+    let has = |wanted: char| items.iter().any(|i| matches!(i, Item::Glyph { code, .. } if *code == wanted));
+    assert!(has('\u{E047}') && has('\u{E048}'));
+    assert!(items.iter().any(|i| matches!(i, Item::Text { text, .. } if text == "3")));
+}

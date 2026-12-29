@@ -3,6 +3,8 @@
 use craft_notation::NoteValue;
 
 pub const BRACE: char = '\u{E000}';
+pub const BRACKET_TOP: char = '\u{E003}';
+pub const BRACKET_BOTTOM: char = '\u{E004}';
 pub const DOT: char = '\u{E1E7}';
 pub const REPEAT_DOT: char = '\u{E044}';
 pub const PEDAL_DOWN: char = '\u{E650}';
