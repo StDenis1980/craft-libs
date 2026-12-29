@@ -12,13 +12,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use craft_mcp_server::{Tools, check_arguments};
 use serde_json::Value;
 
 use crate::error::{AssistError, ErrorKind, clip};
 use crate::message::{ChatReply, ChatRequest, Delta, Message, Part, Role, Stop, ToolCall, Usage};
 use crate::provider::{Cancel, ChatProvider};
-use crate::tools::{Decision, Effect, Policy, ToolInfo, result_text, tool_info};
+use crate::tools::{Decision, Effect, Policy, ToolInfo, Tools, result_text, tool_info};
 
 /// A piece of context the person can see and remove: exactly what is sent besides the prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,7 +440,7 @@ impl Run {
             }
         }
         while let Some(call) = queue.pop_front() {
-            match self.prepare(&call) {
+            match self.prepare(&*draft, &call) {
                 Err(result) => results.push(result),
                 Ok((info, args, Decision::Run)) => results.push(self.run_tool(draft, &call, &info, &args)),
                 Ok((info, args, Decision::Ask)) => {
@@ -461,7 +460,7 @@ impl Run {
     }
 
     /// Checks a call before it runs: limit, known tool, arguments. `Err` is the error result.
-    fn prepare(&mut self, call: &ToolCall) -> Result<(ToolInfo, Value, Decision), Part> {
+    fn prepare(&mut self, draft: &dyn Tools, call: &ToolCall) -> Result<(ToolInfo, Value, Decision), Part> {
         self.tool_calls = self.tool_calls.saturating_add(1);
         if self.tool_calls > self.limits.max_tool_calls {
             self.wrap_up = true;
@@ -480,7 +479,7 @@ impl Run {
                 return Err(error_result(call, &e));
             }
         };
-        if let Err(e) = check_arguments(&self.defs, &call.name, &args) {
+        if let Err(e) = draft.check(&self.defs, &call.name, &args) {
             self.record(&info, ToolOutcome::Failed(e.clone()));
             return Err(error_result(call, &e));
         }

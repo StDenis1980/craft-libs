@@ -1,7 +1,7 @@
 //! One request from start to proposal: the run, the draft it edits and, when it is done, the
 //! proposal waiting for the person. What a panel or a CLI keeps between frames.
 
-use craft_mcp_server::Tools;
+use crate::tools::Tools;
 
 use crate::agent::{AppInfo, Ask, Outcome, Run, Status};
 use crate::assistant::Assistant;

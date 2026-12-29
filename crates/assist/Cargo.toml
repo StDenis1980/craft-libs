@@ -14,9 +14,6 @@ workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Tool tables: the assistant drives the same `Tools` an app's MCP server serves, and checks
-# arguments with the same schema check.
-craft-mcp-server = { workspace = true }
 # `SecretString` and `redact` for API keys, endpoint parsing for the local/remote decision.
 craft-ai-core = { workspace = true }
 # The month of the usage ledger (no hand-rolled calendar code).
@@ -30,6 +27,10 @@ craft-atomic = { workspace = true }
 # Windows Credential Manager, the macOS Keychain and the Secret Service, as craft-suite-account
 # uses them. Opt-in: tests and the CLI can keep keys in memory.
 keyring = { version = "4.2", optional = true }
+
+[dev-dependencies]
+# The tests serve their small document the way an app does: an MCP table forwarded by `mcp_tools!`.
+craft-mcp-server = { workspace = true }
 
 [features]
 default = []

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft_mcp_server::Tools;
+use crate::tools::Tools;
 use serde_json::json;
 
 use crate::agent::{AppInfo, Ask, Limits, Run, RunConfig};
