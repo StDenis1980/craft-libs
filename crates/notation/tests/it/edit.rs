@@ -694,3 +694,20 @@ fn a_new_meter_counts_the_notes_again_and_ties_what_crosses_a_bar_line() {
     assert!(editor.undo().unwrap() && !editor.can_undo());
     assert_eq!(text(&editor), SCORE);
 }
+
+/// A damaged meter or unit of time refuses the change; it never panics.
+#[test]
+fn a_new_meter_over_a_damaged_old_one_is_refused() {
+    let score = SCORE.replacen("</key></attributes>", "</key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>", 1);
+    let huge = i64::MAX.to_string();
+    for (from, to) in
+        [("<beat-type>4</beat-type>", "<beat-type>0</beat-type>".to_string()), ("<beats>4</beats>", format!("<beats>{huge}+{huge}</beats>"))]
+    {
+        assert!(score.contains(from), "{from}");
+        if let Ok(mut editor) = craft_notation::Editor::open(score.replacen(from, &to, 1).into_bytes()) {
+            assert!(editor.set_meter(0, 3, 4).is_err(), "{to}");
+        }
+    }
+    let mut editor = craft_notation::Editor::open(score.into_bytes()).unwrap();
+    assert!(editor.set_meter(0, 3, 0).is_err());
+}

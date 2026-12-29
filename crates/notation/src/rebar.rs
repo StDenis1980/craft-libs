@@ -277,7 +277,7 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
         divisions = number(measure, "divisions").unwrap_or(divisions);
         staves = number(measure, "staves").unwrap_or(staves);
         if let (Some(beats), Some(unit)) = (tag(measure, "beats"), number(measure, "beat-type")) {
-            old = (beats.split('+').map(|b| b.trim().parse::<i64>().ok()).sum::<Option<i64>>()?, unit);
+            old = (beats.split('+').try_fold(0i64, |sum, b| sum.checked_add(b.trim().parse().ok()?))?, unit);
         }
     }
     // A pickup keeps its own length and takes the new signature.
@@ -293,8 +293,15 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
     if inner.iter().skip(1).any(|m| m.contains("<divisions") || m.contains("implicit=\"yes\"")) || inner.is_empty() {
         return None;
     }
-    let whole = divisions.checked_mul(4)?;
-    let length = |beats: i64, unit: i64| (beats.checked_mul(whole)? % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0);
+    // What no real score says would overflow or divide by zero below.
+    if !(1..=1 << 20).contains(&divisions) {
+        return None;
+    }
+    let whole = divisions * 4;
+    let length = |beats: i64, unit: i64| {
+        let real = (1..=1024).contains(&beats) && (1..=1024).contains(&unit);
+        (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
+    };
     let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
     let passage = read(&inner, old_full)?;
     let total = old_full.checked_mul(i64::try_from(inner.len()).ok()?)?;
