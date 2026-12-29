@@ -2070,6 +2070,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-assist"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "craft-ai-core",
+ "craft-atomic",
+ "craft-mcp-server",
+ "dirs",
+ "keyring",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "craft-assuan"
 version = "0.1.0"
 dependencies = [

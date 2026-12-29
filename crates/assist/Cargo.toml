@@ -1,0 +1,40 @@
+[package]
+name = "craft-assist"
+description = "The built-in assistant of the Craft apps: chat providers with tool calls, the agent loop over an app's MCP tools, edits proposed on a copy of the document, consent, limits and keys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Tool tables: the assistant drives the same `Tools` an app's MCP server serves, and checks
+# arguments with the same schema check.
+craft-mcp-server = { workspace = true }
+# `SecretString` and `redact` for API keys, endpoint parsing for the local/remote decision.
+craft-ai-core = { workspace = true }
+# The month of the usage ledger (no hand-rolled calendar code).
+chrono = { workspace = true, features = ["clock"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Blocking HTTP with the same features craft-ai uses, so no new TLS stack comes in.
+ureq = { version = "3", features = ["json"] }
+dirs = "7"
+craft-atomic = { workspace = true }
+# Windows Credential Manager, the macOS Keychain and the Secret Service, as craft-suite-account
+# uses them. Opt-in: tests and the CLI can keep keys in memory.
+keyring = { version = "4.2", optional = true }
+
+[features]
+default = []
+keyring = ["dep:keyring"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
