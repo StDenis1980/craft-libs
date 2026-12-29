@@ -85,7 +85,7 @@ fn disconnect_removes_only_our_entry() {
 
 #[test]
 fn settings_files_sit_where_each_system_keeps_them() {
-    let env = |os| Env { os, home: "/h".into(), app_data: Some("/h/AppData/Roaming".into()), xdg_config: None };
+    let env = |os| Env { os, home: "/h".into(), app_data: Some("/h/AppData/Roaming".into()), local_app_data: None, xdg_config: None };
     assert!(config_path(Client::ClaudeDesktop, &env(Os::Windows)).starts_with("/h/AppData/Roaming/Claude"));
     assert!(config_path(Client::ClaudeDesktop, &env(Os::MacOs)).starts_with("/h/Library/Application Support/Claude"));
     assert!(config_path(Client::ClaudeDesktop, &env(Os::Linux)).starts_with("/h/.config/Claude"));
@@ -114,4 +114,21 @@ fn permissions_and_links_are_kept() {
     assert!(fs::read_to_string(&real).unwrap().contains("tinta-texto"));
     assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn store_build_of_claude_on_windows_is_found_where_it_keeps_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("Local").join("Claude-Data").join("Claude_abc");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("claude_desktop_config.json"), "{}").unwrap();
+    let env = Env {
+        os: Os::Windows,
+        home: dir.path().into(),
+        app_data: Some(dir.path().join("Roaming")),
+        local_app_data: Some(dir.path().join("Local")),
+        xdg_config: None,
+    };
+    assert_eq!(config_path(Client::ClaudeDesktop, &env), package.join("claude_desktop_config.json"));
+    assert!(is_installed(Client::ClaudeDesktop, &env));
 }

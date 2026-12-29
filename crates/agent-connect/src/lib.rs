@@ -65,6 +65,9 @@ pub struct Env {
     pub home: PathBuf,
     /// Windows `%APPDATA%`; `None` elsewhere.
     pub app_data: Option<PathBuf>,
+    /// Windows `%LOCALAPPDATA%`; `None` elsewhere. The Microsoft Store build of Claude keeps its
+    /// settings below it.
+    pub local_app_data: Option<PathBuf>,
     /// Linux `$XDG_CONFIG_HOME`, when set.
     pub xdg_config: Option<PathBuf>,
 }
@@ -75,29 +78,48 @@ impl Env {
         let os = Os::current();
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let home = if os == Os::Windows { var("USERPROFILE").or_else(|| var("HOME")) } else { var("HOME") }?;
-        Some(Env { os, home, app_data: var("APPDATA"), xdg_config: var("XDG_CONFIG_HOME") })
+        Some(Env { os, home, app_data: var("APPDATA"), local_app_data: var("LOCALAPPDATA"), xdg_config: var("XDG_CONFIG_HOME") })
     }
 }
 
-/// The settings file of `client`, whether or not it exists yet.
-pub fn config_path(client: Client, env: &Env) -> PathBuf {
+/// Where `client`'s settings file may be, most likely first. Claude from the Microsoft Store
+/// keeps it in `%LOCALAPPDATA%\\Claude-Data\\<package>\\`, not in `%APPDATA%\\Claude`, which
+/// is empty there; the folders of every such package are listed.
+pub fn config_candidates(client: Client, env: &Env) -> Vec<PathBuf> {
     match client {
-        Client::Cursor => env.home.join(".cursor").join("mcp.json"),
+        Client::Cursor => vec![env.home.join(".cursor").join("mcp.json")],
         Client::ClaudeDesktop => {
+            let mut found = Vec::new();
+            let file = "claude_desktop_config.json";
+            if env.os == Os::Windows {
+                let local = env.local_app_data.clone().unwrap_or_else(|| env.home.join("AppData").join("Local"));
+                if let Ok(entries) = fs::read_dir(local.join("Claude-Data")) {
+                    let mut packages: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                    packages.sort();
+                    found.extend(packages.into_iter().map(|p| p.join(file)));
+                }
+            }
             let folder = match env.os {
                 Os::Windows => env.app_data.clone().unwrap_or_else(|| env.home.join("AppData").join("Roaming")),
                 Os::MacOs => env.home.join("Library").join("Application Support"),
                 Os::Linux => env.xdg_config.clone().unwrap_or_else(|| env.home.join(".config")),
             };
-            folder.join("Claude").join("claude_desktop_config.json")
+            found.push(folder.join("Claude").join(file));
+            found
         }
     }
 }
 
+/// The settings file of `client`: the first candidate that exists, else the first candidate
+/// whose folder exists, else the last (the classic location), which a write would create.
+pub fn config_path(client: Client, env: &Env) -> PathBuf {
+    let all = config_candidates(client, env);
+    all.iter().find(|p| p.is_file()).or_else(|| all.iter().find(|p| p.parent().is_some_and(Path::is_dir))).or(all.last()).cloned().unwrap_or_default()
+}
+
 /// Whether `client` looks installed: its settings folder exists (the file may not yet).
 pub fn is_installed(client: Client, env: &Env) -> bool {
-    let path = config_path(client, env);
-    path.parent().is_some_and(Path::is_dir)
+    config_candidates(client, env).iter().any(|p| p.parent().is_some_and(Path::is_dir))
 }
 
 /// The MCP server an app offers: what the assistant runs.
