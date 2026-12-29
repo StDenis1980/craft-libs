@@ -72,6 +72,10 @@ impl Seen {
         )
     }
 
+    pub fn width(&self) -> f64 {
+        self.bounds.map_or(0.0, |b| b.x1 - b.x0)
+    }
+
     fn at(&self) -> Option<Pos2> {
         self.bounds.map(|b| pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
     }

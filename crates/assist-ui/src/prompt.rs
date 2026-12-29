@@ -50,16 +50,17 @@ impl PromptBar {
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>, destination: &Destination, busy: bool) -> Option<PromptAction> {
         let mut action = None;
         self.show_chips(ui, look);
-        ui.horizontal(|ui| {
-            let label = ui.label(look.t("Ask the assistant"));
-            let hint = look.t("What should I do? Enter to ask, Esc to close");
-            let edit = TextEdit::singleline(&mut self.text).hint_text(hint).desired_width(ui.available_width() - 90.0).interactive(!busy);
-            let response = crate::labelled(ui.add(edit), &label);
-            if std::mem::take(&mut self.focus) {
-                response.request_focus();
-            }
-            let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let escape = ui.input(|i| i.key_pressed(Key::Escape)) && (response.has_focus() || response.lost_focus());
+        // Label above and the field at full width, so a narrow side panel keeps room to type.
+        let label = ui.label(look.t("Ask the assistant"));
+        let hint = look.t("What should I do? Enter to ask, Esc to close");
+        let edit = TextEdit::singleline(&mut self.text).hint_text(hint).desired_width(ui.available_width()).interactive(!busy);
+        let response = crate::labelled(ui.add(edit), &label);
+        if std::mem::take(&mut self.focus) {
+            response.request_focus();
+        }
+        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let escape = ui.input(|i| i.key_pressed(Key::Escape)) && (response.has_focus() || response.lost_focus());
+        ui.horizontal_wrapped(|ui| {
             let ask = ui.add_enabled(!busy && !self.text.trim().is_empty(), egui::Button::new(look.t("Ask")));
             if (enter || ask.clicked()) && !busy && !self.text.trim().is_empty() {
                 action = Some(PromptAction::Submit(self.take()));
@@ -67,8 +68,6 @@ impl PromptBar {
             } else if escape {
                 action = Some(PromptAction::Close);
             }
-        });
-        ui.horizontal(|ui| {
             ui.checkbox(&mut self.whole_document, look.t("Whole document"));
             destination_mark(ui, look, destination);
         });
@@ -111,7 +110,8 @@ pub fn destination_mark(ui: &mut Ui, look: &Look<'_>, destination: &Destination)
     } else {
         (look.t1("Cloud: {}", &destination.label), look.palette.warning)
     };
-    ui.label(RichText::new(text).color(colour)).on_hover_text(if destination.local {
+    // Wraps instead of being cut off in a narrow panel.
+    ui.add(egui::Label::new(RichText::new(text).color(colour)).wrap()).on_hover_text(if destination.local {
         look.t("The text stays on this computer.")
     } else {
         look.t("The text is sent to this provider.")

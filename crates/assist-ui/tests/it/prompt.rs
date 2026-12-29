@@ -59,3 +59,22 @@ fn escape_closes_and_a_busy_bar_does_not_ask() {
     drop(show);
     assert_eq!(actions, vec![PromptAction::Close]);
 }
+
+#[test]
+fn in_a_narrow_panel_the_field_keeps_most_of_the_width() {
+    let mut screen = Screen::new();
+    let mut bar = PromptBar::new(Vec::new());
+    let dest = Destination { label: "a-rather-long-local-model-name:latest".into(), local: true };
+    let look = look();
+    let mut show = |ui: &mut egui::Ui| {
+        ui.allocate_ui(egui::vec2(320.0, 400.0), |ui| {
+            ui.set_max_width(320.0);
+            bar.show(ui, &look, &dest, false);
+        });
+    };
+    screen.frame(Vec::new(), &mut show);
+    let output = screen.frame(Vec::new(), &mut show);
+    let field = crate::support::seen(&output).into_iter().find(|s| s.role == egui::accesskit::Role::TextInput).map(|s| s.width());
+    assert!(field.unwrap_or(0.0) > 250.0, "the field is {field:?} wide in a 320 px panel");
+    assert!(says(&output, "a-rather-long-local-model-name:latest"), "the destination is shown whole");
+}
