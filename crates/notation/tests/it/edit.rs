@@ -730,6 +730,13 @@ fn a_run_of_notes_is_changed_copied_and_cleared_as_one_step() {
     assert_eq!(editor.run(to, from), [from, to]);
     assert!(!editor.whole_measures(from, to) && editor.whole_measures(at(0, 0), at(0, 4)));
 
+    // Written again right after itself, over the F and into the next measure.
+    let (start, end) = editor.repeat_notes(from, to).unwrap();
+    assert_eq!(editor.run(start, end), [start, end]);
+    assert_eq!(pitches(&editor, 0).last(), Some(&vec![62, 69]));
+    assert_eq!(pitches(&editor, 1)[0], vec![64]);
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+
     let phrase = editor.copy_notes(from, to).unwrap();
     editor.paste_notes(at(1, 0), &phrase).unwrap();
     assert_eq!(pitches(&editor, 1)[..2], [vec![62, 69], vec![64]]);
@@ -835,4 +842,41 @@ fn edits_keep_what_they_do_not_touch() {
         edit(&mut editor).unwrap_or_else(|error| panic!("{name}: {error}"));
         check(&editor, name);
     }
+}
+
+#[test]
+fn a_beam_is_parted_and_joined_and_a_stem_follows_until_the_note_moves() {
+    let eighth = |step: &str| {
+        format!("<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type></note>")
+    };
+    let rest = "<note><rest/><duration>4</duration><voice>1</voice><type>half</type></note>";
+    let xml = format!(
+        r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>{}{}{}{}{rest}</measure></part></score-partwise>"#,
+        eighth("C"),
+        eighth("D"),
+        eighth("E"),
+        eighth("F")
+    );
+    let mut editor = craft_notation::Editor::open(xml.into_bytes()).unwrap();
+    let at = |note| craft_notation::NoteRef { part: 0, measure: 0, note };
+    let beams = |editor: &craft_notation::Editor| {
+        let events = &editor.import().score.parts[0].measures[0].events;
+        events.iter().take(4).map(|e| e.beams.first().map_or_else(String::new, |b| b.kind.clone())).collect::<Vec<_>>()
+    };
+    // The file has no beams: join the second to the first, then the third to them, then part.
+    editor.toggle_beam(at(1)).unwrap();
+    assert_eq!(beams(&editor), ["begin", "end", "", ""]);
+    editor.toggle_beam(at(2)).unwrap();
+    assert_eq!(beams(&editor), ["begin", "continue", "end", ""]);
+    editor.toggle_beam(at(1)).unwrap();
+    assert_eq!(beams(&editor), ["", "begin", "end", ""]);
+    assert!(editor.toggle_beam(at(0)).is_err() && editor.toggle_beam(at(4)).is_err());
+
+    let stems =
+        |editor: &craft_notation::Editor| editor.import().score.parts[0].measures[0].events.iter().take(3).map(|e| e.stem_up).collect::<Vec<_>>();
+    editor.set_stem(at(1), false).unwrap();
+    assert_eq!(stems(&editor), [None, Some(false), Some(false)]);
+    // Moved, the note takes the stem of its new place.
+    editor.change_pitch(at(1), craft_notation::PitchChange::Octave(1)).unwrap();
+    assert_eq!(stems(&editor)[1], None);
 }

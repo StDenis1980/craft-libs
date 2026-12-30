@@ -122,6 +122,8 @@ pub struct Head {
     pub x: f32,
     pub y: f32,
     pub note: NoteRef,
+    /// The note's stem points up.
+    pub stem_up: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -177,6 +177,7 @@ fn place<'a>(staff: &StaffNotes<'a>) -> Vec<Placed<'a>> {
         .collect();
     for i in 0..placed.len() {
         let up = match placed.get(i) {
+            Some(p) if p.event.stem_up.is_some() => p.event.stem_up.unwrap_or(true),
             Some(p) if p.event.grace => true,
             Some(p) => forced.get(p.event.voice.as_str()).copied().unwrap_or_else(|| p.low() + p.high() < 8),
             None => true,

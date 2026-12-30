@@ -172,6 +172,25 @@ impl Editor {
         })
     }
 
+    /// Writes the chords and rests from one note to the other once more, right after them,
+    /// and says where the first and the last of the new ones are. One step.
+    pub fn repeat_notes(&mut self, a: NoteRef, b: NoteRef) -> Result<(NoteRef, NoteRef), EditError> {
+        self.as_one(|editor| {
+            let phrase = editor.copy_notes(a, b)?;
+            let last = editor.run(a, b).pop().ok_or(EditError::NoNote)?;
+            let start = editor.next_place(last)?;
+            let end = editor.paste_notes(start, &phrase)?;
+            Ok((start, end))
+        })
+    }
+
+    /// Makes one step to take back of the last two, when two edits were one action.
+    pub fn join_undo(&mut self) {
+        if self.undo.len() > 1 {
+            self.undo.pop();
+        }
+    }
+
     /// The chord or rest after the one at `at`, in a new measure at the end if need be.
     fn next_place(&mut self, at: NoteRef) -> Result<NoteRef, EditError> {
         let part = self.import.score.parts.get(at.part).ok_or(EditError::NoNote)?;

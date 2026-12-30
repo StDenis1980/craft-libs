@@ -246,6 +246,8 @@ pub struct Event {
     /// Wavy lines after a trill: where they start and stop.
     pub trills: Vec<Span>,
     pub beams: Vec<Span>,
+    /// The stem direction the file states: `true` for up. `None` leaves it to the layout.
+    pub stem_up: Option<bool>,
     /// MusicXML names: "staccato", "accent", "fermata"…
     pub articulations: Vec<String>,
     pub lyrics: Vec<Lyric>,

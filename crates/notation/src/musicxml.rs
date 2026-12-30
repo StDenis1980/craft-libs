@@ -231,6 +231,7 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
         arpeggio: false,
         trills: Vec::new(),
         beams: Vec::new(),
+        stem_up: None,
         articulations: Vec::new(),
         lyrics: Vec::new(),
     };
@@ -254,7 +255,12 @@ fn read_note(el: &El, cursor: &Cursor, log: &mut Log) -> Read<(Event, Option<Not
             "beam" => event.beams.push(span(child, child.text().trim().to_string())),
             "notations" => notations(child, &mut event, &mut note, log),
             "lyric" => event.lyrics.push(lyric(child)),
-            "duration" | "voice" | "staff" | "grace" | "cue" | "chord" | "unpitched" | "stem" | "instrument" => {}
+            "duration" | "voice" | "staff" | "grace" | "cue" | "chord" | "unpitched" | "instrument" => {}
+            "stem" => match child.text().trim() {
+                "up" => event.stem_up = Some(true),
+                "down" => event.stem_up = Some(false),
+                _ => {}
+            },
             other => log.skip(other),
         }
     }

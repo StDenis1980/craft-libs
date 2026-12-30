@@ -170,6 +170,58 @@ fn beams(measure: &Measure, meter: &(Vec<u32>, u32)) -> BTreeMap<usize, Vec<(u8,
     found
 }
 
+/// The beams of the events around `event` once it is joined to the one before it in its voice,
+/// or parted from it. `None` where one of the two cannot carry a beam.
+pub(super) fn toggle(measure: &Measure, chosen: &Event, event: usize) -> Option<BTreeMap<usize, Vec<(u8, &'static str)>>> {
+    let mut line: Vec<usize> = (0..measure.events.len())
+        .filter(|&e| measure.events.get(e).is_some_and(|x| !x.grace && x.voice == chosen.voice && x.staff == chosen.staff))
+        .collect();
+    line.sort_by_key(|&e| measure.events.get(e).map(|x| ticks(x.onset)));
+    let at = line.iter().position(|&e| e == event)?;
+    let beamable = |i: usize| {
+        let e = measure.events.get(*line.get(i)?)?;
+        (level(e.value) > 0 && !e.notes.is_empty()).then_some(())
+    };
+    beamable(at)?;
+    beamable(at.checked_sub(1)?)?;
+    let mut joined: Vec<bool> = line
+        .iter()
+        .map(|&e| {
+            let beams = measure.events.get(e).map(|x| x.beams.as_slice()).unwrap_or_default();
+            beams.iter().any(|b| b.number == 1 && matches!(b.kind.as_str(), "continue" | "end"))
+        })
+        .collect();
+    // The run a place belongs to, by the joins as they are.
+    let run = |joined: &[bool], i: usize| {
+        let mut from = i;
+        while from > 0 && joined.get(from).copied().unwrap_or(false) {
+            from -= 1;
+        }
+        let mut to = i;
+        while joined.get(to + 1).copied().unwrap_or(false) {
+            to += 1;
+        }
+        (from, to)
+    };
+    let before = (run(&joined, at - 1).0, run(&joined, at).1);
+    if let Some(join) = joined.get_mut(at) {
+        *join = !*join;
+    }
+    let mut found = BTreeMap::new();
+    let mut i = before.0;
+    while i <= before.1 {
+        let to = run(&joined, i).1.min(before.1);
+        let members: Vec<(usize, u8)> =
+            (i..=to).filter_map(|j| line.get(j)).filter_map(|&e| measure.events.get(e).map(|x| (e, level(x.value)))).collect();
+        for &(e, _) in &members {
+            found.insert(e, Vec::new());
+        }
+        join(&members, &mut found);
+        i = to + 1;
+    }
+    Some(found)
+}
+
 /// The beams of one group of (event, level).
 fn join(run: &[(usize, u8)], found: &mut BTreeMap<usize, Vec<(u8, &'static str)>>) {
     if run.len() < 2 {

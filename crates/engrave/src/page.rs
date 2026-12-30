@@ -794,14 +794,14 @@ impl Layout<'_> {
         // chord has one for each of its notes and a rest has one.
         let mut index = 0;
         for event in &measure.events {
-            let heads = anchored.iter().filter(|a| std::ptr::eq(a.event, event)).flat_map(|a| &a.heads);
-            for &(note, x, y) in heads {
+            let heads = anchored.iter().filter(|a| std::ptr::eq(a.event, event)).flat_map(|a| a.heads.iter().map(|h| (h, a.outer.stem_up)));
+            for (&(note, x, y), stem_up) in heads {
                 if let Some(chord) = event.notes.iter().position(|n| std::ptr::eq(n, note)) {
-                    sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index + chord } });
+                    sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index + chord }, stem_up });
                 }
             }
             for &(_, x, y) in rests.iter().filter(|r| std::ptr::eq(r.0, event)) {
-                sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index } });
+                sheet.heads.push(Head { x, y, note: NoteRef { part: p, measure: slot.index, note: index }, stem_up: false });
             }
             index += event.notes.len().max(1);
         }
