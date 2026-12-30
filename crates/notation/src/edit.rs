@@ -5,6 +5,7 @@
 //! inside each `<note>`. A file saved without edits is byte for byte the file that was opened.
 
 mod beam;
+mod passage;
 mod range;
 
 pub use range::Phrase;

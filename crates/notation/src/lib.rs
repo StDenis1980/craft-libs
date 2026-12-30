@@ -46,4 +46,5 @@ pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use signs::CLEFS;
 pub use template::{INSTRUMENTS, Instrument, NewScore, new_score};
 pub use time::Time;
+pub use transpose::{Move, Transposition, Way};
 pub use words::chord_text;

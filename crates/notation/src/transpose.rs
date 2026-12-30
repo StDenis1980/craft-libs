@@ -30,6 +30,16 @@ impl Interval {
         Some(Self { steps: 4 * fifths - 7 * octaves, semitones, fifths })
     }
 
+    /// The interval of `semitones` that moves keys by exactly `fifths` round the circle, or
+    /// `None` if the two do not say the same distance.
+    pub(crate) fn exact(semitones: i32, fifths: i32) -> Option<Self> {
+        let spare = 7 * fifths - semitones;
+        if spare.rem_euclid(12) != 0 {
+            return None;
+        }
+        Some(Self { steps: 4 * fifths - 7 * (spare / 12), semitones, fifths })
+    }
+
     /// The step, alteration and octave a note moves to.
     fn pitch(self, step: char, alter: i32, octave: i32) -> Option<(char, i32, i32)> {
         let index = i32::try_from(STEPS.iter().position(|s| *s == step)?).ok()?;
@@ -116,44 +126,157 @@ pub(crate) fn note(element: &str, by: Interval) -> Option<String> {
     each(&out, "stem", |_| Some(String::new()))
 }
 
+/// Which way a move into another key goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Up,
+    Down,
+    /// Whichever way is the shorter; up if both are a tritone.
+    Nearest,
+}
+
+/// How far the music moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// By this many semitones, up (positive) or down; the new keys are spelled with the fewest signs.
+    Semitones(i8),
+    /// Into the key with `fifths` sharps (positive) or flats. The key it comes from is the one
+    /// in force at the start of the passage in the part moved first, so the others move by
+    /// the same interval.
+    ToKey { fifths: i8, way: Way },
+}
+
+/// What to move: the whole score or one part, all of it or whole measures only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transposition {
+    pub by: Move,
+    pub part: Option<usize>,
+    /// First and last measure, counted from 0; `None` is all of them. After a passage the key
+    /// it left comes back.
+    pub measures: Option<(usize, usize)>,
+}
+
+/// The key a measure says, if it says one.
+fn declared(measure: &str) -> Option<i32> {
+    let key = measure.get(content(measure, "key")?)?;
+    read(key, "fifths")
+}
+
+/// The semitones that take `from` to `to` (keys in fifths) the way `way` says.
+fn distance(from: i32, to: i32, way: Way) -> i32 {
+    let up = (7 * (to - from)).rem_euclid(12);
+    let down = if up == 0 { 0 } else { up - 12 };
+    match way {
+        Way::Up => up,
+        Way::Down => down,
+        Way::Nearest if up <= 6 => up,
+        Way::Nearest => down,
+    }
+}
+
 /// The text with every part, or only the part `only`, moved `semitones` up (or down).
 pub(crate) fn transpose(text: &str, semitones: i8, only: Option<usize>) -> Option<String> {
+    run(text, &Transposition { by: Move::Semitones(semitones), part: only, measures: None })
+}
+
+/// The text moved as `what` says; `None` if it cannot be written.
+pub(crate) fn run(text: &str, what: &Transposition) -> Option<String> {
     let mut out = text.to_string();
     let parts = measure_ranges(text)?;
+    let only = what.part;
     if only.is_some_and(|part| part >= parts.len()) {
         return None;
     }
-    for (_, measures) in parts.iter().enumerate().rev().filter(|(part, _)| only.is_none_or(|o| o == *part)) {
-        let keys: Vec<i32> = measures.iter().filter_map(|m| read(text.get(m.clone())?, "fifths")).collect();
-        // A part that states no key is in C.
-        let (low, high) = (keys.iter().min().copied().unwrap_or(0), keys.iter().max().copied().unwrap_or(0));
-        let low_start = measures.first().and_then(|m| text.get(m.clone())).is_some_and(|m| m.contains("<fifths>"));
-        let (low, high) = if low_start { (low, high) } else { (low.min(0), high.max(0)) };
-        let by = Interval::new(i32::from(semitones), low, high)?;
-        for (index, range) in measures.iter().enumerate().rev() {
+    let chosen = || parts.iter().enumerate().filter(|(part, _)| only.is_none_or(|o| o == *part));
+    let bounds = |measures: &[Range<usize>]| -> Option<(usize, usize)> {
+        let (first, last) = what.measures.unwrap_or((0, measures.len().checked_sub(1)?));
+        (first <= last && last < measures.len()).then_some((first, last))
+    };
+    // The key in force at measure `at` of a part: the last one said up to there.
+    let key_at = |measures: &[Range<usize>], at: usize| -> i32 {
+        measures.iter().take(at + 1).filter_map(|m| declared(text.get(m.clone())?)).next_back().unwrap_or(0)
+    };
+    // One interval for every part, if a key is asked for.
+    let fixed = match what.by {
+        Move::Semitones(_) => None,
+        Move::ToKey { fifths, way } => {
+            let (_, measures) = chosen().next()?;
+            let (first, _) = bounds(measures)?;
+            let from = key_at(measures, first);
+            let delta = i32::from(fifths) - from;
+            Some(Interval::exact(distance(from, i32::from(fifths), way), delta)?)
+        }
+    };
+    if fixed.is_some_and(|by| by.fifths == 0 && by.semitones == 0) {
+        return Some(out);
+    }
+    for (_, measures) in chosen().collect::<Vec<_>>().into_iter().rev() {
+        let (first, last) = bounds(measures)?;
+        let before = key_at(measures, first);
+        let keys = measures.iter().take(last + 1).skip(first).filter_map(|m| declared(text.get(m.clone())?));
+        let (low, high) = keys.fold((before, before), |(low, high), key| (low.min(key), high.max(key)));
+        let by = match (fixed, what.by) {
+            (Some(by), _) => by,
+            (None, Move::Semitones(n)) => Interval::new(i32::from(n), low, high)?,
+            (None, Move::ToKey { .. }) => return None,
+        };
+        if low + by.fifths < -7 || high + by.fifths > 7 {
+            return None;
+        }
+        // What the key was at the end of the passage, to put it back where the music goes on.
+        let after = key_at(measures, last);
+        let restore = (what.measures.is_some() && by.fifths != 0).then_some(last + 1).filter(|at| *at < measures.len());
+        let upto = restore.unwrap_or(last);
+        for (index, range) in measures.iter().enumerate().take(upto + 1).skip(first).rev() {
             let measure = text.get(range.clone())?;
             if measure.contains("<key-step>") {
                 return None;
             }
-            let mut new = each(measure, "note", |n| note(n, by))?;
-            new = each(&new, "root", |r| chord_note(r, "root", by))?;
-            new = each(&new, "bass", |b| chord_note(b, "bass", by))?;
-            new = each(&new, "key", |key| {
-                let mut key = key.to_string();
-                if let Some(range) = content(&key, "fifths") {
-                    let fifths = read::<i32>(&key, "fifths")? + by.fifths;
-                    key.replace_range(range, &fifths.to_string());
-                }
-                each(&key, "cancel", |_| Some(String::new()))
-            })?;
-            // A score that states no key gets one where the music starts.
-            if index == 0 && !low_start && by.fifths != 0 {
-                let block = content(&new, "attributes")?;
-                let at = new.get(block.clone())?.find("</divisions>").map_or(block.start, |i| block.start + i + "</divisions>".len());
-                new.insert_str(at, &format!("<key><fifths>{}</fifths></key>", by.fifths));
+            let mut new = if Some(index) == restore {
+                measure.to_string()
+            } else {
+                let mut new = each(measure, "note", |n| note(n, by))?;
+                new = each(&new, "root", |r| chord_note(r, "root", by))?;
+                new = each(&new, "bass", |b| chord_note(b, "bass", by))?;
+                each(&new, "key", |key| {
+                    let mut key = key.to_string();
+                    if let Some(range) = content(&key, "fifths") {
+                        let fifths = read::<i32>(&key, "fifths")? + by.fifths;
+                        key.replace_range(range, &fifths.to_string());
+                    }
+                    each(&key, "cancel", |_| Some(String::new()))
+                })?
+            };
+            // Where the passage starts, or the music goes on after it, and no key is said,
+            // one is said.
+            let say = if Some(index) == restore {
+                Some(after)
+            } else if index == first && by.fifths != 0 {
+                Some(before + by.fifths)
+            } else {
+                None
+            };
+            if let Some(fifths) = say.filter(|_| !new.contains("<key>") && !new.contains("<key ")) {
+                put_key(&mut new, fifths)?;
             }
             out.replace_range(range.clone(), &new);
         }
     }
     Some(out)
+}
+
+/// Says the key at the head of the measure's attributes, which it adds if there are none.
+fn put_key(measure: &mut String, fifths: i32) -> Option<()> {
+    let key = format!("<key><fifths>{fifths}</fifths></key>");
+    match content(measure, "attributes") {
+        Some(block) => {
+            let at = measure.get(block.clone())?.find("</divisions>").map_or(block.start, |i| block.start + i + "</divisions>".len());
+            measure.insert_str(at, &key);
+        }
+        None => {
+            let open = measure.find('>')? + 1;
+            measure.insert_str(open, &format!("<attributes>{key}</attributes>"));
+        }
+    }
+    Some(())
 }
