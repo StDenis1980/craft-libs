@@ -5,6 +5,9 @@
 //! inside each `<note>`. A file saved without edits is byte for byte the file that was opened.
 
 mod beam;
+mod range;
+
+pub use range::Phrase;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -46,7 +49,21 @@ fn trim(history: &mut Vec<String>) {
 
 /// A note or rest by its place: the `note`th `<note>` element, counted from 0 in file order,
 /// The articulations and the pause [`Editor::toggle_mark`] writes.
-pub const MARKS: [&str; 9] = ["staccato", "accent", "tenuto", "strong-accent", "fermata", "breath-mark", "trill-mark", "up-bow", "down-bow"];
+pub const MARKS: [&str; 13] = [
+    "staccato",
+    "accent",
+    "tenuto",
+    "strong-accent",
+    "fermata",
+    "breath-mark",
+    "trill-mark",
+    "turn",
+    "inverted-turn",
+    "mordent",
+    "inverted-mordent",
+    "up-bow",
+    "down-bow",
+];
 
 /// A line that runs over a stretch of notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +175,8 @@ pub enum EditError {
     ArrangeRhythm(usize),
     #[error("choose instruments with one staff each")]
     ArrangeParts,
+    #[error("grace notes and tuplets are copied only with whole measures")]
+    PhraseSigns,
 }
 
 pub struct Editor {

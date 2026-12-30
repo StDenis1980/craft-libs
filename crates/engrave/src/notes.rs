@@ -421,9 +421,13 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
     let mut step = 0.0;
     // The bracket and number of a tuplet run where the first mark over a note would go.
     let tuplet = if p.event.tuplet.is_some() { 1.7 } else { 0.0 };
-    for (nth, name) in p.event.articulations.iter().enumerate() {
+    // Nearest the note first: the dot and the line, then the accents, the ornaments, the signs
+    // of the bow and, outermost, the fermata.
+    let mut names: Vec<&String> = p.event.articulations.iter().collect();
+    names.sort_by_key(|name| layer(name));
+    for (nth, name) in names.iter().enumerate() {
         // Exporters may write the same mark twice.
-        if p.event.articulations.iter().take(nth).any(|earlier| earlier == name) {
+        if names.iter().take(nth).any(|earlier| earlier == name) {
             continue;
         }
         // A tremolo crosses the stem, or stands over a note that has none.
@@ -492,7 +496,30 @@ fn articulations(p: &Placed, top: f32, beam_end: Option<f32>, out: &mut Vec<Item
         // A breath, a break and a delayed turn come after the note.
         let x = if matches!(name.as_str(), "breath-mark" | "caesura" | "delayed-turn" | "delayed-inverted-turn") { p.x + 2.0 } else { p.x };
         out.push(Item::Glyph { x, y, code, scale: 1.0 });
-        step += 0.9;
+        step += height(name);
+    }
+}
+
+/// How far from the note a mark is drawn among the others on it.
+fn layer(name: &str) -> u8 {
+    match name {
+        "staccato" | "staccatissimo" | "spiccato" => 0,
+        "tenuto" | "detached-legato" => 1,
+        "accent" => 2,
+        "strong-accent" => 3,
+        "up-bow" | "down-bow" | "harmonic" | "stopped" => 5,
+        _ if name.starts_with("fermata") => 6,
+        _ => 4,
+    }
+}
+
+/// The room a mark takes above or below the one before it, in staff spaces.
+fn height(name: &str) -> f32 {
+    match layer(name) {
+        0 | 1 => 0.8,
+        2 => 1.1,
+        3 | 4 => 1.4,
+        _ => 1.6,
     }
 }
 
