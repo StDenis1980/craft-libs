@@ -10,9 +10,9 @@
 //! series). Series data is not touched: it lives in the embedded workbook too, and a change to
 //! only one of the two would show up when the user edits the data in Word.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use craft_wordmodel::Document;
 use craft_wordmodel::chart::LegendPos;
 use craft_wordmodel::graphic::{Embedded, EmbeddedRef};
 use craft_xml::{El, Node};
@@ -48,30 +48,31 @@ fn chart_ref(source: &Embedded) -> Option<&EmbeddedRef> {
     source.refs.iter().find(|r| !r.external && rel_is(&r.kind, rt::CHART))
 }
 
-/// The title, legend and data labels of the chart `source` (a chart read from a file) shows in
-/// `doc`, or `None` when its part isn't kept or isn't a chart.
-pub fn chart_facts_of(doc: &Document, source: &Embedded) -> Option<ChartFacts> {
-    chart_facts(doc.passthrough.get(&chart_ref(source)?.target)?)
+/// The kept parts of a document (`Document::passthrough`).
+pub type KeptParts = BTreeMap<String, Arc<Vec<u8>>>;
+
+/// The title, legend and data labels of the chart `source` (a chart read from a file) shows, from
+/// the document's kept parts; `None` when its part isn't kept or isn't a chart.
+pub fn chart_facts_of(kept: &KeptParts, source: &Embedded) -> Option<ChartFacts> {
+    chart_facts(kept.get(&chart_ref(source)?.target)?)
 }
 
-/// What the chart `source` draws as after `edit`, with the object to keep in its place. The edit
-/// goes into a new part of `doc` (the old one may be shared with a copy of the chart, and an
+/// The object to keep in place of the chart `source` after `edit`. The edit goes into a new part of `kept` (the old one may be shared with a copy of the chart, and an
 /// undo goes back to it); the part's own relationships, an embedded workbook included, are
 /// carried over. `None` when the part isn't kept, or isn't a chart this can change.
-pub fn edit_embedded_chart(doc: &mut Document, source: &Embedded, edit: &ChartEdit) -> Option<Embedded> {
+pub fn edit_embedded_chart(kept: &mut KeptParts, source: &Embedded, edit: &ChartEdit) -> Option<Embedded> {
     let old = chart_ref(source)?;
-    let bytes = doc.passthrough.get(&old.target)?.clone();
+    let bytes = kept.get(&old.target)?.clone();
     let patched = patch_chart(&bytes, edit)?;
-    let mut manifest = doc.passthrough.get(EMBEDDED_PARTS).map(|m| EmbeddedManifest::parse(m)).unwrap_or_default();
+    let mut manifest = kept.get(EMBEDDED_PARTS).map(|m| EmbeddedManifest::parse(m)).unwrap_or_default();
     if manifest.parts.len() >= MAX_EMBEDDED_PARTS {
         return None;
     }
     let part = manifest.parts.get(&old.target).cloned().unwrap_or_else(|| EmbeddedPart { content_type: CHART_CT.to_string(), rels: Vec::new() });
-    let name =
-        (1u32..).map(|n| format!("word/charts/chartEdit{n}.xml")).find(|n| !doc.passthrough.contains_key(n) && !manifest.parts.contains_key(n))?;
+    let name = (1u32..).map(|n| format!("word/charts/chartEdit{n}.xml")).find(|n| !kept.contains_key(n) && !manifest.parts.contains_key(n))?;
     manifest.parts.insert(name.clone(), part);
-    doc.passthrough.insert(name.clone(), Arc::new(patched));
-    doc.passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest.to_bytes()));
+    kept.insert(name.clone(), Arc::new(patched));
+    kept.insert(EMBEDDED_PARTS.into(), Arc::new(manifest.to_bytes()));
     let mut next = source.clone();
     for r in &mut next.refs {
         if r.id == old.id && r.target == old.target {
@@ -450,9 +451,9 @@ mod tests {
     /// the part's workbook link comes along.
     #[test]
     fn an_embedded_chart_is_edited_in_a_new_part() {
-        let mut doc = Document::default();
+        let mut kept = KeptParts::new();
         let old = "word/charts/chart1.xml";
-        doc.passthrough.insert(old.into(), Arc::new(WORD.as_bytes().to_vec()));
+        kept.insert(old.into(), Arc::new(WORD.as_bytes().to_vec()));
         let mut manifest = EmbeddedManifest::default();
         let rel = crate::package::Rel {
             id: "rId1".into(),
@@ -461,22 +462,22 @@ mod tests {
             external: false,
         };
         manifest.parts.insert(old.into(), EmbeddedPart { content_type: CHART_CT.into(), rels: vec![rel] });
-        doc.passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest.to_bytes()));
+        kept.insert(EMBEDDED_PARTS.into(), Arc::new(manifest.to_bytes()));
         let source = Embedded {
             xml: "<a:graphic/>".into(),
             refs: vec![EmbeddedRef { id: "rId7".into(), kind: rt::CHART.into(), target: old.into(), external: false }],
         };
-        assert_eq!(chart_facts_of(&doc, &source).unwrap().title.as_deref(), Some("Ventas"));
-        let next = edit_embedded_chart(&mut doc, &source, &ChartEdit::Title(Some("Costes".into()))).unwrap();
+        assert_eq!(chart_facts_of(&kept, &source).unwrap().title.as_deref(), Some("Ventas"));
+        let next = edit_embedded_chart(&mut kept, &source, &ChartEdit::Title(Some("Costes".into()))).unwrap();
         assert_ne!(next.refs[0].target, old);
-        assert_eq!(chart_facts_of(&doc, &next).unwrap().title.as_deref(), Some("Costes"));
-        assert_eq!(chart_facts_of(&doc, &source).unwrap().title.as_deref(), Some("Ventas"), "the old part is unchanged");
-        let m = EmbeddedManifest::parse(&doc.passthrough[EMBEDDED_PARTS]);
+        assert_eq!(chart_facts_of(&kept, &next).unwrap().title.as_deref(), Some("Costes"));
+        assert_eq!(chart_facts_of(&kept, &source).unwrap().title.as_deref(), Some("Ventas"), "the old part is unchanged");
+        let m = EmbeddedManifest::parse(&kept[EMBEDDED_PARTS]);
         assert_eq!(m.parts[&next.refs[0].target].rels.len(), 1, "the workbook relationship comes along");
         // Again from the result: another new part, still one workbook.
-        let again = edit_embedded_chart(&mut doc, &next, &ChartEdit::Legend(None)).unwrap();
+        let again = edit_embedded_chart(&mut kept, &next, &ChartEdit::Legend(None)).unwrap();
         assert_ne!(again.refs[0].target, next.refs[0].target);
-        assert_eq!(chart_facts_of(&doc, &again).unwrap().legend, None);
+        assert_eq!(chart_facts_of(&kept, &again).unwrap().legend, None);
     }
 
     #[test]
