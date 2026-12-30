@@ -10,6 +10,7 @@ use std::ops::Range;
 use super::{EditError, Editor};
 use crate::Time;
 use crate::measures::measure_ranges;
+use crate::rebar::{self, Count, Fail, Remainder};
 use crate::signs::{children, set_attribute};
 
 /// What a change of meter does to the music.
@@ -17,6 +18,22 @@ use crate::signs::{children, set_attribute};
 pub enum MeterMode {
     /// Only the sign changes: the measures, the notes and their lengths stay as they are.
     SignatureOnly,
+    /// The music is counted again into measures of the new meter. A note that crosses a new
+    /// bar line is tied over it; nothing else about the music changes.
+    Regroup,
+}
+
+/// What to do with music left over after the last whole measure of the new meter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leftover {
+    /// Stop and say how much is left. A last measure that was short in the file already stays
+    /// short without asking.
+    #[default]
+    Block,
+    /// Fill the last measure with rests.
+    Pad,
+    /// Leave the last measure as short as its music.
+    Short,
 }
 
 /// What to do when the passage has a change of meter of its own.
@@ -43,6 +60,8 @@ pub struct MeterChange {
     pub inner: InnerMeters,
     /// Go on although some measures do not fill the new meter. Nothing is cut or padded.
     pub allow_mismatch: bool,
+    /// For [`MeterMode::Regroup`].
+    pub leftover: Leftover,
 }
 
 /// What a change of meter does, or would do.
@@ -64,6 +83,10 @@ pub struct MeterPlan {
     pub restored: bool,
     /// The passage has this meter already: nothing would change.
     pub unchanged: bool,
+    /// The last measure of the passage is shorter than the meter.
+    pub short_last: bool,
+    /// Rests were added to fill the last measure.
+    pub padded: bool,
 }
 
 /// Why a change of meter was not made. Measures count from 0.
@@ -81,6 +104,14 @@ pub enum MeterError {
     InnerMeters { count: usize, first: usize },
     #[error("{count} measures do not fill the new meter, the first is measure {first}")]
     Mismatch { count: usize, first: usize },
+    #[error("measure {measure} holds more than its meter")]
+    Overfull { measure: usize },
+    #[error("measure {measure} holds less than its meter, and music follows it")]
+    Incomplete { measure: usize },
+    #[error("{num}/{den} of a whole note is left after the last whole measure")]
+    Leftover { num: u64, den: u64 },
+    #[error("something in instrument {part} cannot move to the new bar lines: a tuplet, repeat or double bar, or a sign this does not know")]
+    Unmovable { part: usize },
     #[error(transparent)]
     Edit(#[from] EditError),
 }
@@ -191,6 +222,9 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
     let wanted = (i64::from(change.beats), i64::from(change.beat_type));
     let Some(full) = Time::new(u64::from(change.beats), u64::from(change.beat_type)) else { return Err(BadMeter) };
 
+    if change.mode == MeterMode::Regroup {
+        return regroup(text, change, to, &scans, wanted, removed_signs);
+    }
     let mut mismatched = BTreeSet::new();
     let mut same = true;
     let mut restore = false;
@@ -223,6 +257,8 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
         removed_signs,
         restored: restore && !same,
         unchanged: same,
+        short_last: false,
+        padded: false,
     };
     if same {
         return Ok((text.to_string(), result));
@@ -263,6 +299,95 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
     }
     result.unchanged = out == text;
     Ok((out, result))
+}
+
+fn failed(why: Fail) -> MeterError {
+    match why {
+        Fail::Unmovable(part) => MeterError::Unmovable { part },
+        Fail::Overfull(measure) => MeterError::Overfull { measure },
+        Fail::Incomplete(measure) => MeterError::Incomplete { measure },
+        Fail::Remainder(num, den) => MeterError::Leftover { num, den },
+    }
+}
+
+/// The measures counted again into the new meter.
+fn regroup(
+    text: &str,
+    change: &MeterChange,
+    to: usize,
+    scans: &[Vec<Scan>],
+    wanted: (i64, i64),
+    removed_signs: usize,
+) -> Result<(String, MeterPlan), MeterError> {
+    use MeterError::Unreadable;
+    let parts = measure_ranges(text).ok_or(Unreadable)?;
+    let count = parts.first().map_or(0, Vec::len);
+    let same = removed_signs == 0 && scans.iter().all(|s| s.get(change.from).and_then(|m| m.in_force.as_deref()).and_then(signature) == Some(wanted));
+    let mut plan = MeterPlan {
+        from: change.from,
+        to,
+        measures_before: count,
+        measures_after: count,
+        mismatched: 0,
+        first_mismatch: None,
+        removed_signs,
+        restored: false,
+        unchanged: same,
+        short_last: false,
+        padded: false,
+    };
+    if same {
+        return Ok((text.to_string(), plan));
+    }
+    // What stood at the end of the passage comes back after it, where nothing else says.
+    let back: Vec<Option<String>> = scans
+        .iter()
+        .map(|s| {
+            let after = s.get(to + 1)?;
+            let old = s.get(to)?.in_force.as_deref()?;
+            (after.own.is_none() && signature(old) != Some(wanted)).then(|| old.to_string())
+        })
+        .collect();
+    // The signs inside the passage go before the rest is counted.
+    let mut stripped = text.to_string();
+    for (measures, scan) in parts.iter().zip(scans).rev() {
+        for i in (change.from + 1..=to).rev() {
+            let (Some(range), Some(info)) = (measures.get(i), scan.get(i)) else { continue };
+            if info.own.is_none() {
+                continue;
+            }
+            let measure = text.get(range.clone()).ok_or(Unreadable)?;
+            let mut new = measure.to_string();
+            for at in times(measure).ok_or(Unreadable)?.into_iter().rev() {
+                new.replace_range(at, "");
+            }
+            stripped.replace_range(range.clone(), &new);
+        }
+    }
+    let remainder = match change.leftover {
+        Leftover::Block => Remainder::Block,
+        Leftover::Pad => Remainder::Pad,
+        Leftover::Short => Remainder::Short,
+    };
+    let how = Count { to: Some(to), remainder, strict: true };
+    let (mut out, done) = rebar::rebar_with(&stripped, change.from, (change.beats, change.beat_type), how).map_err(failed)?;
+    plan.measures_after =
+        usize::try_from(i64::try_from(count).map_err(|_| Unreadable)?.checked_add(done.grew).ok_or(Unreadable)?).map_err(|_| Unreadable)?;
+    plan.short_last = done.short;
+    plan.padded = done.padded;
+    if back.iter().any(Option::is_some) {
+        let after =
+            usize::try_from(i64::try_from(to).map_err(|_| Unreadable)?.checked_add(done.grew).ok_or(Unreadable)? + 1).map_err(|_| Unreadable)?;
+        let now = measure_ranges(&out).ok_or(Unreadable)?;
+        for (measures, old) in now.iter().zip(&back).rev() {
+            let (Some(range), Some(old)) = (measures.get(after), old) else { continue };
+            let new = set_attribute(out.get(range.clone()).ok_or(Unreadable)?, "time", old).ok_or(Unreadable)?;
+            out.replace_range(range.clone(), &new);
+        }
+        plan.restored = true;
+    }
+    plan.unchanged = out == text;
+    Ok((out, plan))
 }
 
 impl Editor {

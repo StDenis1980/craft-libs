@@ -8,7 +8,7 @@ mod beam;
 mod meter;
 mod range;
 
-pub use meter::{InnerMeters, MeterChange, MeterError, MeterMode, MeterPlan};
+pub use meter::{InnerMeters, Leftover, MeterChange, MeterError, MeterMode, MeterPlan};
 pub use range::Phrase;
 
 use std::collections::HashMap;
