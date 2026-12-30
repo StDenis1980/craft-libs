@@ -145,7 +145,8 @@ pub(crate) fn set_meter(text: &str, index: usize, beats: u8, beat_type: u8) -> R
             if i > index && measure.contains("<time") && value(measure, "beats").is_some() {
                 break;
             }
-            if measure.contains("<pitch") || measure.contains("<unpitched") {
+            // A fermata on a rest is kept by counting the measures again, not by writing new rests.
+            if measure.contains("<pitch") || measure.contains("<unpitched") || measure.contains("<fermata") {
                 return Err(Notes);
             }
             let ticks = i64::from(beats) * divisions * 4;

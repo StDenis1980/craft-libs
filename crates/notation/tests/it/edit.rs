@@ -921,4 +921,17 @@ fn a_new_meter_keeps_an_unmarked_pickup_accidentals_and_what_ends_a_note() {
     for mark in ["<fermata", "<slur type=\"stop\""] {
         assert!(!before.contains(mark) && after.contains(mark), "{mark}: {text}");
     }
+
+    // A fermata on a rest stays where the rest ends, with notes around it or without.
+    let rest = |duration: u8, kind: &str| {
+        format!("<note><rest/><duration>{duration}</duration><voice>1</voice><type>{kind}</type><notations><fermata/></notations></note>")
+    };
+    let quarter = note("G", "", 1, "quarter", "");
+    for measure in [format!("{quarter}{quarter}{}", rest(2, "half")), rest(4, "whole")] {
+        let mut editor = score(&[measure]);
+        editor.set_meter(0, 3, 4).unwrap();
+        let now = self::text(&editor);
+        let (before, after) = now.split_once("<measure number=\"2\">").unwrap();
+        assert!(!before.contains("<fermata") && after.contains("<fermata"), "{now}");
+    }
 }

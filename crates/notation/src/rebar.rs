@@ -139,7 +139,9 @@ fn pieces(mut from: i64, mut length: i64, whole: i64) -> Option<Vec<(i64, &'stat
 fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXml>)>> {
     let (mut measure, mut from) = (sound.at / full, sound.at % full);
     let notes = || sound.notes.iter().map(NoteXml::copy).collect::<Vec<_>>();
-    if from + sound.length <= full {
+    // A rest written again takes the value that says its length in the new measures.
+    let marked = sound.rest && !sound.notes.iter().any(|n| n.has("time-modification"));
+    if !marked && from + sound.length <= full {
         return Some(vec![(measure, from, notes())]);
     }
     if sound.notes.iter().any(|n| n.has("time-modification")) {
@@ -149,7 +151,9 @@ fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXm
     let mut left = sound.length;
     while left > 0 {
         let here = left.min(full - from);
-        for (length, name, dots) in pieces(from, here, whole)? {
+        // A rest of a whole measure is written as one, whatever its length.
+        let values = if marked && here == full { vec![(full, "whole", 0)] } else { pieces(from, here, whole)? };
+        for (length, name, dots) in values {
             spans.push((measure, from, length, name, dots));
             from += length;
         }
@@ -172,6 +176,12 @@ fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXm
                 }
             }
             piece.set_length(ticks, name, dots);
+            if marked && length == full {
+                piece.drop_all(&["type", "dot"]);
+                piece.whole_measure();
+            } else if marked {
+                piece.plain_rest();
+            }
             piece.drop_all(&["beam"]);
             if !sound.rest {
                 let goes_on = note.ties("start");
@@ -213,7 +223,9 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
     for ((staff, voice), sounds) in &passage.lines {
         // Measure -> (position, length, text).
         let mut measures: BTreeMap<i64, Vec<(i64, i64, String)>> = BTreeMap::new();
-        for sound in sounds.iter().filter(|s| !s.rest || s.notes.iter().any(|n| n.has("time-modification"))) {
+        // Plain rests are written anew, but not one that holds a fermata.
+        let kept = |s: &&Sound| !s.rest || s.notes.iter().any(|n| n.has("time-modification") || n.render().contains("<fermata"));
+        for sound in sounds.iter().filter(kept) {
             let graces: String = sound.graces.iter().map(|n| format!("      {}\n", n.render())).collect();
             for (i, (measure, from, notes)) in cut(sound, full, whole)?.into_iter().enumerate() {
                 let length = notes.first().map_or(0, |n| length_of(&n.render()));

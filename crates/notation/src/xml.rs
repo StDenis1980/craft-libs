@@ -115,6 +115,11 @@ impl NoteXml {
         self.set("rest", "<rest measure=\"yes\"/>".into());
     }
 
+    /// Makes a rest one of its written value, not of a whole measure.
+    pub fn plain_rest(&mut self) {
+        self.set("rest", "<rest/>".into());
+    }
+
     pub fn render(&self) -> String {
         let mut out = self.open.clone();
         for child in &self.children {
