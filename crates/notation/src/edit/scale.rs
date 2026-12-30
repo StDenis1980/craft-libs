@@ -59,8 +59,9 @@ pub(super) struct Scaled {
 /// `None` when a value or a note cannot be written.
 pub(super) fn measure(xml: &str, times: u64, per: u64, shift: i32, tempo: bool) -> Option<Scaled> {
     let length = |v: &str| -> Option<String> {
-        let n: u64 = v.trim().parse().ok()?;
-        Some((n / per).checked_mul(times)?.to_string())
+        // An `<offset>` may be negative (a mark placed before its note).
+        let n: i64 = v.trim().parse().ok()?;
+        Some((n / i64::try_from(per).ok()?).checked_mul(i64::try_from(times).ok()?)?.to_string())
     };
     let mut out = each(xml, "duration", length)?;
     out = each(&out, "offset", length)?;

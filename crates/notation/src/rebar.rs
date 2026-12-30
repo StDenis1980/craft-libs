@@ -46,6 +46,22 @@ fn length_of(xml: &str) -> i64 {
     number(xml, "duration").unwrap_or(0).clamp(0, 1 << 40)
 }
 
+/// The `<offset>` that is a direct child of a mark (not the one inside its `<sound>`), and the
+/// mark without it.
+fn take_offset(xml: &str) -> (i64, String) {
+    let Some(kids) = children(xml) else { return (0, xml.to_string()) };
+    for (name, range) in kids {
+        if name == "offset" {
+            let shift =
+                xml.get(range.clone()).and_then(|o| o.split_once('>')).and_then(|(_, r)| r.split_once('<')).and_then(|(n, _)| n.trim().parse().ok());
+            if let (Some(shift), Some(before), Some(after)) = (shift, xml.get(..range.start), xml.get(range.end..)) {
+                return (shift, format!("{before}{after}"));
+            }
+        }
+    }
+    (0, xml.to_string())
+}
+
 /// Reads the measures of one part; `full` is the length of each in divisions.
 fn read(measures: &[&str], full: i64) -> Option<Passage> {
     let mut passage = Passage::default();
@@ -87,7 +103,10 @@ fn read(measures: &[&str], full: i64) -> Option<Passage> {
                     if i == 0 && cursor == 0 && name == "attributes" && passage.head.is_empty() {
                         passage.head = xml.to_string();
                     } else {
-                        passage.signs.push((start + cursor, staff, xml.to_string()));
+                        // The `<offset>` of a mark is folded into its time, so it may sit
+                        // before the start of the new measure it falls into.
+                        let (shift, xml) = take_offset(xml);
+                        passage.signs.push(((start + cursor + shift).max(0), staff, xml));
                     }
                 }
                 // Where lines and pages broke is decided anew.

@@ -342,3 +342,21 @@ fn other_ratios_are_refused_and_the_tempo_can_stay() {
     let after = saved(&editor);
     assert!(after.contains("<beat-unit>quarter</beat-unit>") && after.contains("tempo=\"50\""));
 }
+
+/// A mark written before the start of its measure (`<offset>` below zero) stays before the
+/// note it belongs to in every mode, and the result is a score that opens again.
+#[test]
+fn a_mark_with_a_negative_offset_survives_both_ways_of_counting() {
+    // After the first eighth of measure 2, one unit back: at the start of that measure.
+    let (head, tail) = slow_dance().split_once("<measure number=\"2\">").map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+    let (first, rest) = tail.split_once("</note>").unwrap();
+    let mark = "<direction><direction-type><words>Fine</words></direction-type><offset>-1</offset></direction>";
+    let before = format!("{head}<measure number=\"2\">{first}</note>{mark}{rest}");
+    for change in [scale(3, 4, 2, 1), MeterChange { mode: MeterMode::Regroup, ..scale(3, 4, 1, 1) }] {
+        let mut editor = Editor::open(before.clone().into_bytes()).unwrap();
+        editor.change_meter(&change).unwrap();
+        let after = saved(&editor);
+        assert!(after.contains("Fine") && !after.contains("<offset>-"), "folded into its place");
+        assert!(Editor::open(after.into_bytes()).is_ok());
+    }
+}
