@@ -113,6 +113,8 @@ pub enum EditError {
     Read(#[from] crate::Error),
     #[error(transparent)]
     Zip(#[from] craft_zip::Error),
+    #[error("only two eighths or shorter notes can share a beam")]
+    NothingToBeam,
     #[error("only UTF-8 files can be edited")]
     Encoding,
     #[error("an instrument cannot be added to this score")]
@@ -302,6 +304,11 @@ impl Editor {
         } else {
             let old = chosen.pitch.ok_or(EditError::Unpitched)?;
             let new = changed(part, at.measure, &chosen, old, change)?;
+            // A stem the file states stays until the note crosses the middle line, where the
+            // other direction becomes the usual one.
+            let middle = self.middle_line(at.part, at.measure, chosen.staff);
+            let under = |p: Pitch| i32::from(p.octave) * 7 + letter(p.step) < middle;
+            let crossed = under(old) != under(new);
             let tied = tie_chain(part, at);
             let mut measures: Vec<usize> = tied.iter().map(|n| n.measure).collect();
             measures.dedup();
@@ -314,6 +321,9 @@ impl Editor {
                         return Err(EditError::Tablature);
                     }
                     note.set("pitch", pitch_xml(new));
+                    if crossed {
+                        note.drop_all(&["stem"]);
+                    }
                 }
             }
         }
@@ -1340,6 +1350,53 @@ impl Editor {
         );
         self.apply(vec![(start..start, grace)])?;
         Ok(NoteRef { note: at.note + 1, ..at })
+    }
+
+    /// The middle line of the staff, counted in letters from C0.
+    fn middle_line(&self, part: usize, measure: usize, staff: u8) -> i32 {
+        let (sign, line) = self.clef(part, measure, staff).unwrap_or_else(|| ("G".to_owned(), 2));
+        let on_line = match sign.as_str() {
+            "F" => 3 * 7 + 3,
+            "C" => 4 * 7,
+            _ => 4 * 7 + 4,
+        };
+        on_line - (i32::from(line) - 3) * 2
+    }
+
+    /// Turns the stem of the note up or down, with those beamed to it. One step.
+    pub fn set_stem(&mut self, at: NoteRef, up: bool) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        if chosen.rest {
+            return Err(EditError::Rest);
+        }
+        let measure = edit.measure(at.measure)?;
+        let group = beam_group(measure, chosen.event);
+        let direction = if up { "up" } else { "down" };
+        for slot in slots(measure).into_iter().filter(|s| group.contains(&s.event)) {
+            edit.note(at.measure, slot.index)?.set("stem", format!("<stem>{direction}</stem>"));
+        }
+        let patches = edit.finish();
+        self.apply(patches)
+    }
+
+    /// Joins the note's beam to the chord before it in its voice, or breaks it there. Both
+    /// must be eighths or shorter. One step.
+    pub fn toggle_beam(&mut self, at: NoteRef) -> Result<(), EditError> {
+        let mut edit = self.begin(at)?;
+        let chosen = edit.slot(at)?;
+        let measure = edit.measure(at.measure)?;
+        let mine = measure.events.get(chosen.event).ok_or(EditError::NoNote)?;
+        let patches = beam::toggle(measure, mine, chosen.event).ok_or(EditError::NothingToBeam)?;
+        for slot in slots(measure) {
+            if let Some(beams) = patches.get(&slot.event) {
+                // Only the first note of a chord carries its beams.
+                let first = slots(measure).into_iter().find(|s| s.event == slot.event).is_some_and(|s| s.index == slot.index);
+                edit.note(at.measure, slot.index)?.beam(if first { beams } else { &[] });
+            }
+        }
+        let patches = edit.finish();
+        self.apply(patches)
     }
 
     /// Gives the staff of the note a second voice in this measure, as a rest to write over,
