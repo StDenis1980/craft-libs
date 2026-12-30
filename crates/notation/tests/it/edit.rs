@@ -730,6 +730,13 @@ fn a_run_of_notes_is_changed_copied_and_cleared_as_one_step() {
     assert_eq!(editor.run(to, from), [from, to]);
     assert!(!editor.whole_measures(from, to) && editor.whole_measures(at(0, 0), at(0, 4)));
 
+    // Written again right after itself, over the F and into the next measure.
+    let (start, end) = editor.repeat_notes(from, to).unwrap();
+    assert_eq!(editor.run(start, end), [start, end]);
+    assert_eq!(pitches(&editor, 0).last(), Some(&vec![62, 69]));
+    assert_eq!(pitches(&editor, 1)[0], vec![64]);
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+
     let phrase = editor.copy_notes(from, to).unwrap();
     editor.paste_notes(at(1, 0), &phrase).unwrap();
     assert_eq!(pitches(&editor, 1)[..2], [vec![62, 69], vec![64]]);
