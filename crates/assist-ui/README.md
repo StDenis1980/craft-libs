@@ -28,6 +28,16 @@ match panel.show(ui, &look, &view) {
 }
 ```
 
+Two things the host must do:
+
+- **A distinct id per drawing.** The parts take their ids from the `Ui` they are given. A panel
+  host that runs a panel's body more than once in a pass (to measure, then to draw) must give
+  each run its own id scope, such as `ui.push_id(("assist", run_index), |ui| panel.show(ui, &look, &view))`,
+  or egui reports an id clash.
+- **The palette from the theme's tokens.** `Palette::from_visuals` only fits an app whose theme
+  writes egui's `Visuals`. An app that keeps colours in its own tokens fills `Palette`'s fields
+  from them, so every theme (dark, high contrast) applies.
+
 The Settings › AI page (its frame, the "Outside assistant" section and the "AI" chip) is drawn
 by the page's own crate, which calls `SettingsSection::show` for this section and saves the
 settings when it returns true.
