@@ -880,3 +880,45 @@ fn a_beam_is_parted_and_joined_and_a_stem_follows_until_the_note_moves() {
     editor.change_pitch(at(1), craft_notation::PitchChange::Octave(1)).unwrap();
     assert_eq!(stems(&editor)[1], None);
 }
+
+/// Counting notes into new measures must not change what is read: a pickup stays short, a
+/// sharp is written again after a new bar line, and a slur and a fermata end with the sound.
+#[test]
+fn a_new_meter_keeps_an_unmarked_pickup_accidentals_and_what_ends_a_note() {
+    let note = |step: &str, alter: &str, duration: u8, kind: &str, more: &str| {
+        format!(
+            "<note><pitch><step>{step}</step>{alter}<octave>4</octave></pitch><duration>{duration}</duration><voice>1</voice><type>{kind}</type>{more}</note>"
+        )
+    };
+    let score = |measures: &[String]| {
+        let measures: String = measures.iter().enumerate().map(|(i, m)| format!("<measure number=\"{}\">{m}</measure>", i + 1)).collect();
+        let head = "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>";
+        let text = format!(
+            "<score-partwise><part-list><score-part id=\"P1\"><part-name>A</part-name></score-part></part-list><part id=\"P1\">{measures}</part></score-partwise>"
+        );
+        Editor::open(text.replacen("<measure number=\"1\">", &format!("<measure number=\"1\">{head}"), 1).into()).unwrap()
+    };
+    let sharp = "<alter>1</alter>";
+
+    let whole = note("C", "", 4, "whole", "");
+    let mut editor = score(&[note("D", "", 1, "quarter", ""), whole.clone()]);
+    editor.set_meter(0, 3, 4).unwrap();
+    assert_eq!(editor.import().score.parts[0].measures[0].events.len(), 1, "the pickup is not filled with rests");
+
+    let first = note("F", sharp, 1, "quarter", "<accidental>sharp</accidental>");
+    let other = note("G", "", 1, "quarter", "");
+    let mut editor = score(&[format!("{first}{other}{}{other}", note("F", sharp, 1, "quarter", ""))]);
+    editor.set_meter(0, 2, 4).unwrap();
+    let again = &editor.import().score.parts[0].measures[1].events[0].notes[0];
+    assert_eq!(again.accidental.as_deref(), Some("sharp"));
+
+    let slurred = note("A", "", 1, "quarter", "<notations><slur type=\"start\" number=\"1\"/></notations>");
+    let long = note("B", "", 2, "half", "<notations><slur type=\"stop\" number=\"1\"/><fermata/></notations>");
+    let mut editor = score(&[format!("{}{slurred}{long}", note("G", "", 1, "quarter", ""))]);
+    editor.set_meter(0, 3, 4).unwrap();
+    let text = text(&editor);
+    let (before, after) = text.split_once("<measure number=\"2\">").unwrap();
+    for mark in ["<fermata", "<slur type=\"stop\""] {
+        assert!(!before.contains(mark) && after.contains(mark), "{mark}: {text}");
+    }
+}

@@ -314,6 +314,35 @@ impl NoteXml {
         self.changed = true;
     }
 
+    /// Takes off what stands where the note's sound ends, the end of a slur and a fermata,
+    /// and returns it. The end of a slur stays when a new one of the same number starts here.
+    pub fn take_ends(&mut self) -> Vec<String> {
+        fn is(xml: &str, key: &str, value: &str) -> bool {
+            xml.contains(&format!("{key}=\"{value}\"")) || xml.contains(&format!("{key}='{value}'"))
+        }
+        fn number(xml: &str) -> &str {
+            xml.split_once("number=").and_then(|n| n.1.trim_start_matches(['"', '\'']).split(['"', '\'']).next()).unwrap_or("1")
+        }
+        let marks: Vec<(String, String)> = self
+            .children
+            .iter()
+            .filter(|c| c.name == "notations")
+            .filter_map(|c| Some((c, elements(&c.xml, 1)?)))
+            .flat_map(|(c, parts)| parts.into_iter().filter_map(|(name, range)| Some((name, c.xml.get(range)?.to_string()))))
+            .collect();
+        let starts: Vec<&str> = marks.iter().filter(|(name, xml)| name == "slur" && is(xml, "type", "start")).map(|(_, xml)| number(xml)).collect();
+        let ends: Vec<String> = marks
+            .iter()
+            .filter(|(name, xml)| name == "fermata" || (name == "slur" && is(xml, "type", "stop") && !starts.contains(&number(xml))))
+            .map(|(_, xml)| xml.clone())
+            .collect();
+        if !ends.is_empty() {
+            self.filter_notations(|_, xml| !ends.iter().any(|end| end == xml));
+            self.changed = true;
+        }
+        ends
+    }
+
     pub fn make_rest(&mut self) {
         self.drop_all(&["pitch", "unpitched", "chord", "tie", "accidental", "stem", "notehead", "notehead-text", "beam", "lyric"]);
         self.filter_notations(|name, _| matches!(name, "slur" | "tuplet" | "fermata"));
