@@ -14,6 +14,7 @@
 struct ReadmeExamples;
 
 mod bibliography;
+mod chart_patch;
 mod chart_spec;
 mod crypt;
 mod custom;
@@ -44,6 +45,7 @@ mod write;
 mod xml;
 
 pub use bibliography::{MAX_SOURCES, Sources, read_sources};
+pub use chart_patch::{ChartEdit, ChartFacts, chart_facts, chart_facts_of, chart_part_items, edit_embedded_chart, patch_chart};
 pub use chart_spec::{chart_items, chart_xml};
 pub use crypt::{
     DEFAULT_SPIN_COUNT, MAX_PASSWORD_CHARS, PasswordCheck, check_password, check_protection_password, decrypt, encrypt, encrypt_standard_for_tests,
