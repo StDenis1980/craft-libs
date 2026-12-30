@@ -168,9 +168,9 @@ fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXm
         let cut = sound.notes.iter().map(|note| {
             let mut piece = if i == 0 { note.copy() } else { note.continuation() };
             // What says where the sound ends goes to its last piece.
-            if i == 0 {
+            if i == 0 && count > 1 {
                 piece.take_ends();
-            } else if i + 1 == count {
+            } else if i > 0 && i + 1 == count {
                 for mark in note.copy().take_ends() {
                     piece.notate(mark);
                 }

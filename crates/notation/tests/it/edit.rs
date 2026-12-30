@@ -927,11 +927,14 @@ fn a_new_meter_keeps_an_unmarked_pickup_accidentals_and_what_ends_a_note() {
         format!("<note><rest/><duration>{duration}</duration><voice>1</voice><type>{kind}</type><notations><fermata/></notations></note>")
     };
     let quarter = note("G", "", 1, "quarter", "");
-    for measure in [format!("{quarter}{quarter}{}", rest(2, "half")), rest(4, "whole")] {
+    // The last of them fits one new measure whole and is not cut at all.
+    let first = format!("{}{quarter}{quarter}{quarter}", rest(1, "quarter"));
+    for (measure, second) in [(format!("{quarter}{quarter}{}", rest(2, "half")), true), (rest(4, "whole"), true), (first, false)] {
         let mut editor = score(&[measure]);
         editor.set_meter(0, 3, 4).unwrap();
         let now = self::text(&editor);
         let (before, after) = now.split_once("<measure number=\"2\">").unwrap();
-        assert!(!before.contains("<fermata") && after.contains("<fermata"), "{now}");
+        let (kept, gone) = if second { (after, before) } else { (before, after) };
+        assert!(kept.contains("<fermata") && !gone.contains("<fermata"), "{now}");
     }
 }
