@@ -1,6 +1,6 @@
 //! Connect an AI assistant to a Craft app without the command line.
 //!
-//! An assistant that speaks the Model Context Protocol (Claude Desktop, Cursor, ...) starts an
+//! An assistant that speaks the Model Context Protocol (Claude Desktop, Grok Build, ...) starts an
 //! app's MCP server from an entry in its own settings file. This crate finds that file, builds
 //! the entry, shows what would change ([`Plan`]), saves a copy of the file and writes the entry
 //! ([`Plan::apply`]). Nothing is written by [`plan`]; the caller shows the plan and asks first.
@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 pub enum Client {
     /// The Claude desktop app (`claude_desktop_config.json`).
     ClaudeDesktop,
-    /// Cursor (`~/.cursor/mcp.json`).
+    /// Grok Build, which was called Cursor until December 2026 (still `~/.cursor/mcp.json`).
     Cursor,
 }
 
@@ -32,7 +32,7 @@ impl Client {
     pub fn name(self) -> &'static str {
         match self {
             Client::ClaudeDesktop => "Claude",
-            Client::Cursor => "Cursor",
+            Client::Cursor => "Grok Build",
         }
     }
 }
