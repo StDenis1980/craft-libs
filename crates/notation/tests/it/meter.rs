@@ -37,6 +37,8 @@ fn change(beats: u8, beat_type: u8, from: usize, to: Option<usize>) -> MeterChan
         inner: InnerMeters::Single,
         allow_mismatch: false,
         leftover: Leftover::Block,
+        ratio: (1, 1),
+        preserve_tempo: true,
     }
 }
 
@@ -259,4 +261,84 @@ fn a_range_leaves_the_rest_alone() {
     let after = saved(&editor);
     assert!(after.contains("<measure number=\"4\">") && !after.contains("<measure number=\"5\">"));
     assert_eq!(after.matches("<beats>4</beats>").count(), 2, "4/4 at the start and again after the passage");
+}
+
+// ---- Scale: the music made longer or shorter, then counted again ----
+
+fn scale(beats: u8, beat_type: u8, times: u32, per: u32) -> MeterChange {
+    MeterChange { mode: MeterMode::Scale, ratio: (times, per), leftover: Leftover::Block, ..change(beats, beat_type, 0, None) }
+}
+
+fn pitches(editor: &Editor) -> Vec<(craft_notation::Step, i8)> {
+    let part = &editor.import().score.parts[0];
+    part.measures
+        .iter()
+        .flat_map(|m| m.events.iter())
+        .filter(|e| !e.grace)
+        .flat_map(|e| e.notes.iter())
+        .filter_map(|n| n.pitch)
+        .map(|p| (p.step, p.octave))
+        .collect()
+}
+
+/// A small piece in 12/8 with a pickup that is not marked as one, and a tempo mark.
+fn slow_dance() -> String {
+    let eighth = |step: &str| format!("<note><pitch><step>{step}</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>");
+    let bar = |steps: &str| steps.chars().map(|c| eighth(&c.to_string())).collect::<String>();
+    let tempo = "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>50</per-minute></metronome></direction-type><sound tempo=\"50\"/></direction>";
+    let head = "<attributes><divisions>2</divisions><time><beats>12</beats><beat-type>8</beat-type></time></attributes>";
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><score-partwise><part-list><score-part id=\"P1\"><part-name>A</part-name></score-part></part-list>\
+         <part id=\"P1\"><measure number=\"1\">{head}{tempo}{}</measure><measure number=\"2\">{}</measure><measure number=\"3\">{}</measure></part></score-partwise>",
+        bar("G"),
+        bar("ABCDEFGABCDE"),
+        bar("CDEFGABCDEFG"),
+    )
+}
+
+/// Every eighth becomes a quarter: 12/8 becomes 3/4, a bar becomes four, the pickup stays
+/// one note, and the tempo mark says the same speed of a longer note.
+#[test]
+fn doubling_the_lengths_makes_four_measures_of_each_and_keeps_the_pitches() {
+    let before = slow_dance();
+    let mut editor = Editor::open(before.clone().into_bytes()).unwrap();
+    let pitches_before = pitches(&editor);
+    let plan = editor.change_meter(&scale(3, 4, 2, 1)).unwrap();
+    assert_eq!((plan.measures_before, plan.measures_after, plan.tempo_marks), (3, 9, 2));
+    assert_eq!(filled(&editor), [vec![t(1, 4)], vec![t(3, 4); 8]].concat(), "a pickup of a quarter, then eight measures of 3/4");
+    assert_eq!(pitches(&editor), pitches_before);
+    let after = saved(&editor);
+    assert!(after.contains("<beat-unit>half</beat-unit>") && after.contains("<per-minute>50</per-minute>"));
+    assert!(after.contains("tempo=\"100\""), "a quarter a minute doubles");
+    assert!(!after.contains("<type>eighth</type>"));
+    assert!(editor.undo().unwrap() && !editor.can_undo());
+    assert_eq!(saved(&editor), before);
+}
+
+/// Halving: four 3/4 measures of quarters become one of 12/8 in eighths.
+#[test]
+fn halving_the_lengths_joins_measures() {
+    let bars: Vec<String> = (0..4).map(|_| QUARTER.repeat(3)).collect();
+    let refs: Vec<&str> = bars.iter().map(String::as_str).collect();
+    let score = part(&refs).replacen("<beats>4</beats><beat-type>4</beat-type>", "<beats>3</beats><beat-type>4</beat-type>", 1);
+    let mut editor = Editor::open(score.into_bytes()).unwrap();
+    let before = pitches(&editor);
+    let plan = editor.change_meter(&scale(12, 8, 1, 2)).unwrap();
+    assert_eq!((plan.measures_before, plan.measures_after), (4, 1));
+    assert_eq!(filled(&editor), vec![t(3, 2)]);
+    assert_eq!(pitches(&editor), before);
+    assert!(saved(&editor).contains("<type>eighth</type>"));
+}
+
+/// Ratios this does not do yet are refused; with the tempo left alone, the marks stay.
+#[test]
+fn other_ratios_are_refused_and_the_tempo_can_stay() {
+    let mut editor = Editor::open(slow_dance().into_bytes()).unwrap();
+    for bad in [(3, 2), (2, 3), (8, 1), (0, 1), (1, 1)] {
+        assert!(matches!(editor.change_meter(&scale(3, 4, bad.0, bad.1)), Err(MeterError::BadRatio)), "{bad:?}");
+    }
+    let keep = MeterChange { preserve_tempo: false, ..scale(3, 4, 2, 1) };
+    editor.change_meter(&keep).unwrap();
+    let after = saved(&editor);
+    assert!(after.contains("<beat-unit>quarter</beat-unit>") && after.contains("tempo=\"50\""));
 }

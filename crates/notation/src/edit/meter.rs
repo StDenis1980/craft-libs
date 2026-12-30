@@ -21,6 +21,10 @@ pub enum MeterMode {
     /// The music is counted again into measures of the new meter. A note that crosses a new
     /// bar line is tied over it; nothing else about the music changes.
     Regroup,
+    /// The music is made longer or shorter by `ratio` (a written eighth becomes a quarter at
+    /// 2/1), then counted again into measures of the new meter. For now the ratios are 2, 4,
+    /// 1/2 and 1/4.
+    Scale,
 }
 
 /// What to do with music left over after the last whole measure of the new meter.
@@ -60,8 +64,13 @@ pub struct MeterChange {
     pub inner: InnerMeters,
     /// Go on although some measures do not fill the new meter. Nothing is cut or padded.
     pub allow_mismatch: bool,
-    /// For [`MeterMode::Regroup`].
+    /// For [`MeterMode::Regroup`] and [`MeterMode::Scale`].
     pub leftover: Leftover,
+    /// For [`MeterMode::Scale`]: how many times longer the music becomes, as (times, per).
+    pub ratio: (u32, u32),
+    /// For [`MeterMode::Scale`]: tempo marks in the passage follow, so the music sounds as
+    /// fast as before.
+    pub preserve_tempo: bool,
 }
 
 /// What a change of meter does, or would do.
@@ -87,6 +96,8 @@ pub struct MeterPlan {
     pub short_last: bool,
     /// Rests were added to fill the last measure.
     pub padded: bool,
+    /// Tempo marks of the passage that were carried over to the new lengths.
+    pub tempo_marks: usize,
 }
 
 /// Why a change of meter was not made. Measures count from 0.
@@ -104,6 +115,10 @@ pub enum MeterError {
     InnerMeters { count: usize, first: usize },
     #[error("{count} measures do not fill the new meter, the first is measure {first}")]
     Mismatch { count: usize, first: usize },
+    #[error("only the ratios 2, 4, 1/2 and 1/4 are possible for now")]
+    BadRatio,
+    #[error("a note or a length in measure {measure} cannot be written that much longer or shorter")]
+    Unwritable { measure: usize },
     #[error("measure {measure} holds more than its meter")]
     Overfull { measure: usize },
     #[error("measure {measure} holds less than its meter, and music follows it")]
@@ -198,6 +213,7 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
     if !(1..=32).contains(&change.beats) || ![1, 2, 4, 8, 16, 32].contains(&change.beat_type) {
         return Err(BadMeter);
     }
+    let scale = if change.mode == MeterMode::Scale { Some(ratio(change.ratio)?) } else { None };
     let parts = measure_ranges(text).ok_or(Unreadable)?;
     let count = parts.first().ok_or(Unreadable)?.len();
     if parts.iter().any(|p| p.len() != count) {
@@ -222,8 +238,8 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
     let wanted = (i64::from(change.beats), i64::from(change.beat_type));
     let Some(full) = Time::new(u64::from(change.beats), u64::from(change.beat_type)) else { return Err(BadMeter) };
 
-    if change.mode == MeterMode::Regroup {
-        return regroup(text, change, to, &scans, wanted, removed_signs);
+    if change.mode != MeterMode::SignatureOnly {
+        return regroup(text, change, to, &scans, wanted, removed_signs, scale);
     }
     let mut mismatched = BTreeSet::new();
     let mut same = true;
@@ -259,6 +275,7 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
         unchanged: same,
         short_last: false,
         padded: false,
+        tempo_marks: 0,
     };
     if same {
         return Ok((text.to_string(), result));
@@ -301,6 +318,45 @@ fn plan(text: &str, change: &MeterChange) -> Result<(String, MeterPlan), MeterEr
     Ok((out, result))
 }
 
+/// (times, per) of a ratio asked for: 2, 4, 1/2 or 1/4.
+fn ratio((times, per): (u32, u32)) -> Result<(u64, u64), MeterError> {
+    match (times, per) {
+        (2 | 4, 1) | (1, 2 | 4) => Ok((u64::from(times), u64::from(per))),
+        (4, 2) => Ok((2, 1)),
+        (2, 4) => Ok((1, 2)),
+        _ => Err(MeterError::BadRatio),
+    }
+}
+
+/// The passage with its music made longer or shorter by (times, per), and how many tempo
+/// marks went with it.
+fn scaled(text: &str, change: &MeterChange, to: usize, (times, per): (u64, u64)) -> Result<(String, usize), MeterError> {
+    use MeterError::Unreadable;
+    let steps = i32::try_from(times.max(per).ilog2()).map_err(|_| Unreadable)?;
+    let shift = if times > per { steps } else { -steps };
+    let mut work = text.to_string();
+    // A shorter measure may need a finer count to the beat, in every part alike.
+    if per > 1 {
+        let parts = measure_ranges(text).map_or(0, |p| p.len());
+        for part in 0..parts {
+            work = crate::xml::rescale(&work, part, per).ok_or(Unreadable)?;
+        }
+    }
+    let mut marks = 0;
+    for measures in measure_ranges(&work.clone()).ok_or(Unreadable)?.iter().rev() {
+        let mut here = 0;
+        for i in (change.from..=to).rev() {
+            let range = measures.get(i).ok_or(Unreadable)?;
+            let measure = work.get(range.clone()).ok_or(Unreadable)?;
+            let done = super::scale::measure(measure, times, per, shift, change.preserve_tempo).ok_or(MeterError::Unwritable { measure: i })?;
+            here += done.tempo_marks;
+            work.replace_range(range.clone(), &done.xml);
+        }
+        marks = marks.max(here);
+    }
+    Ok((work, marks))
+}
+
 fn failed(why: Fail) -> MeterError {
     match why {
         Fail::Unmovable(part) => MeterError::Unmovable { part },
@@ -318,11 +374,14 @@ fn regroup(
     scans: &[Vec<Scan>],
     wanted: (i64, i64),
     removed_signs: usize,
+    scale: Option<(u64, u64)>,
 ) -> Result<(String, MeterPlan), MeterError> {
     use MeterError::Unreadable;
     let parts = measure_ranges(text).ok_or(Unreadable)?;
     let count = parts.first().map_or(0, Vec::len);
-    let same = removed_signs == 0 && scans.iter().all(|s| s.get(change.from).and_then(|m| m.in_force.as_deref()).and_then(signature) == Some(wanted));
+    let same = removed_signs == 0
+        && scale.is_none()
+        && scans.iter().all(|s| s.get(change.from).and_then(|m| m.in_force.as_deref()).and_then(signature) == Some(wanted));
     let mut plan = MeterPlan {
         from: change.from,
         to,
@@ -335,6 +394,7 @@ fn regroup(
         unchanged: same,
         short_last: false,
         padded: false,
+        tempo_marks: 0,
     };
     if same {
         return Ok((text.to_string(), plan));
@@ -364,12 +424,23 @@ fn regroup(
             stripped.replace_range(range.clone(), &new);
         }
     }
+    let (stripped, tempo_marks) = match scale {
+        Some(by) => scaled(&stripped, change, to, by)?,
+        None => (stripped, 0),
+    };
+    plan.tempo_marks = tempo_marks;
     let remainder = match change.leftover {
         Leftover::Block => Remainder::Block,
         Leftover::Pad => Remainder::Pad,
         Leftover::Short => Remainder::Short,
     };
-    let how = Count { to: Some(to), remainder, strict: true };
+    let (times, per) = scale.unwrap_or((1, 1));
+    let how = Count {
+        to: Some(to),
+        remainder,
+        strict: true,
+        scale: (i64::try_from(times).map_err(|_| Unreadable)?, i64::try_from(per).map_err(|_| Unreadable)?),
+    };
     let (mut out, done) = rebar::rebar_with(&stripped, change.from, (change.beats, change.beat_type), how).map_err(failed)?;
     plan.measures_after =
         usize::try_from(i64::try_from(count).map_err(|_| Unreadable)?.checked_add(done.grew).ok_or(Unreadable)?).map_err(|_| Unreadable)?;

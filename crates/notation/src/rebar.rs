@@ -349,6 +349,9 @@ pub(crate) struct Count {
     pub remainder: Remainder,
     /// Refuse what the panel's change of meter used to pad: short or overfull measures.
     pub strict: bool,
+    /// The measures hold the music of their meter times this (`times`, `per`): it was made
+    /// longer or shorter before they are counted again.
+    pub scale: (i64, i64),
 }
 
 /// Why a part could not be counted again.
@@ -463,6 +466,8 @@ fn count_part(
         (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
     };
     let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
+    let old_full = old_full.checked_mul(how.scale.0)?;
+    let old_full = (old_full % how.scale.1 == 0).then_some(old_full / how.scale.1)?;
     // A pickup keeps its own length and takes the new signature. Not every file marks it:
     // a first measure of the piece that is not filled is one too.
     let opening = measures.get(index).and_then(|r| text.get(r.clone()))?;
@@ -524,7 +529,7 @@ fn count_part(
 /// The text with the measures from `index` up to the next change of meter counted in
 /// `beats`/`beat_type`; `None` when something in them cannot be moved.
 pub(crate) fn rebar(text: &str, index: usize, beats: u8, beat_type: u8) -> Option<String> {
-    let how = Count { to: None, remainder: Remainder::Pad, strict: false };
+    let how = Count { to: None, remainder: Remainder::Pad, strict: false, scale: (1, 1) };
     rebar_with(text, index, (beats, beat_type), how).ok().map(|(text, _)| text)
 }
 

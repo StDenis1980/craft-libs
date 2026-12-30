@@ -7,6 +7,7 @@
 mod beam;
 mod meter;
 mod range;
+mod scale;
 
 pub use meter::{InnerMeters, Leftover, MeterChange, MeterError, MeterMode, MeterPlan};
 pub use range::Phrase;
