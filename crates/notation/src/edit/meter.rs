@@ -111,21 +111,21 @@ pub enum MeterError {
     Unreadable,
     #[error("the instruments have different numbers of measures")]
     PartsDiffer,
-    #[error("the passage has {count} changes of meter of its own, the first at measure {first}")]
+    #[error("the passage has {count} changes of meter of its own, the first at measure {}", .first + 1)]
     InnerMeters { count: usize, first: usize },
-    #[error("{count} measures do not fill the new meter, the first is measure {first}")]
+    #[error("{count} measures do not fill the new meter, the first is measure {}", .first + 1)]
     Mismatch { count: usize, first: usize },
     #[error("only the ratios 2, 4, 1/2 and 1/4 are possible for now")]
     BadRatio,
-    #[error("a note or a length in measure {measure} cannot be written that much longer or shorter")]
+    #[error("a note or a length in measure {} cannot be written that much longer or shorter", .measure + 1)]
     Unwritable { measure: usize },
-    #[error("measure {measure} holds more than its meter")]
+    #[error("measure {} holds more than its meter", .measure + 1)]
     Overfull { measure: usize },
-    #[error("measure {measure} holds less than its meter, and music follows it")]
+    #[error("measure {} holds less than its meter, and music follows it", .measure + 1)]
     Incomplete { measure: usize },
     #[error("{num}/{den} of a whole note is left after the last whole measure")]
     Leftover { num: u64, den: u64 },
-    #[error("something in instrument {part} cannot move to the new bar lines: a tuplet, repeat or double bar, or a sign this does not know")]
+    #[error("something in instrument {} cannot move to the new bar lines: a tuplet, repeat or double bar, or a sign this does not know", .part + 1)]
     Unmovable { part: usize },
     #[error(transparent)]
     Edit(#[from] EditError),
