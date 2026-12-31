@@ -5,6 +5,8 @@
 //! inside each `<note>`. A file saved without edits is byte for byte the file that was opened.
 
 mod beam;
+mod lyrics;
+pub use lyrics::{LyricsPlan, Placement};
 mod passage;
 mod range;
 
@@ -134,6 +136,10 @@ pub enum EditError {
     Tablature,
     #[error("the note cannot go further that way")]
     OutOfRange,
+    #[error("there are no words to put under the notes")]
+    NoWords,
+    #[error("some of the notes already have words in this verse")]
+    LyricsInTheWay,
     #[error("there is a rest here, not a note")]
     Rest,
     #[error("the length of a grace note or a tuplet note cannot be changed yet")]

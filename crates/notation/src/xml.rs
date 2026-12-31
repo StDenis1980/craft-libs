@@ -167,16 +167,22 @@ impl NoteXml {
 
     /// Puts `lyric` in place of the first verse's syllable, leaving other verses.
     pub fn sing(&mut self, lyric: Option<String>) {
+        self.sing_verse(1, lyric, false);
+    }
+
+    /// Puts `lyric` in place of the syllable of verse `verse`, leaving other verses. A `fresh`
+    /// syllable does not keep the extension line of the one it replaces.
+    pub fn sing_verse(&mut self, verse: u8, lyric: Option<String>, fresh: bool) {
         let first = |c: &Child| {
             let tag = c.xml.split('>').next().unwrap_or_default();
             let number = tag.split_once("number=").map(|n| n.1.trim_start_matches(['"', '\'']).split(['"', '\'']).next().unwrap_or_default());
-            c.name == "lyric" && number.is_none_or(first_verse)
+            c.name == "lyric" && if verse == 1 { number.is_none_or(first_verse) } else { number.is_some_and(|n| n == verse.to_string()) }
         };
         let at = self.children.iter().position(first);
         match (at, lyric) {
             (Some(at), Some(xml)) => {
                 if let Some(child) = self.children.get_mut(at) {
-                    let xml = rewritten(&child.xml, &xml);
+                    let xml = rewritten(&child.xml, &xml, fresh);
                     self.changed |= child.xml != xml;
                     child.xml = xml;
                 }
@@ -187,7 +193,16 @@ impl NoteXml {
             }
             (None, Some(xml)) => {
                 // Before the other verses, `play` and `listen`.
-                let after = self.children.iter().position(|c| matches!(c.name.as_str(), "lyric" | "play" | "listen"));
+                let after = if verse == 1 {
+                    self.children.iter().position(|c| matches!(c.name.as_str(), "lyric" | "play" | "listen"))
+                } else {
+                    // After the verses before it.
+                    self.children
+                        .iter()
+                        .rposition(|c| c.name == "lyric")
+                        .map(|i| i + 1)
+                        .or_else(|| self.children.iter().position(|c| matches!(c.name.as_str(), "play" | "listen")))
+                };
                 let at = after.unwrap_or(self.children.len());
                 let lead = self.children.get(at.saturating_sub(1)).map(|c| c.lead.clone()).unwrap_or_default();
                 self.children.insert(at, Child { lead, name: "lyric".into(), xml });
@@ -403,7 +418,7 @@ pub(crate) fn first_verse(number: &str) -> bool {
 }
 
 /// The lyric `old` with the syllable of `new`: its number, place and extension line stay.
-fn rewritten(old: &str, new: &str) -> String {
+fn rewritten(old: &str, new: &str, fresh: bool) -> String {
     let (Some(open), Some(parts), Some(inner)) =
         (old.find('>').and_then(|i| old.get(..=i)), elements(old, 1), new.split_once('>').and_then(|n| n.1.strip_suffix("</lyric>")))
     else {
@@ -412,8 +427,11 @@ fn rewritten(old: &str, new: &str) -> String {
     if open.ends_with("/>") {
         return new.to_string();
     }
-    let kept: String =
-        parts.iter().filter(|p| !matches!(p.0.as_str(), "syllabic" | "text" | "elision")).filter_map(|p| old.get(p.1.clone())).collect();
+    let kept: String = parts
+        .iter()
+        .filter(|p| !matches!(p.0.as_str(), "syllabic" | "text" | "elision") && !(fresh && p.0 == "extend"))
+        .filter_map(|p| old.get(p.1.clone()))
+        .collect();
     format!("{open}{inner}{kept}</lyric>")
 }
 

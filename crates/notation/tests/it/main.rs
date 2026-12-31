@@ -1,6 +1,7 @@
 use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Step, Time, chord_text, import_musicxml};
 
 mod edit;
+mod lyrics;
 mod passage;
 mod single;
 
