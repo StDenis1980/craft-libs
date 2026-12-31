@@ -7,9 +7,12 @@
 mod beam;
 mod lyrics;
 pub use lyrics::{LyricsPlan, Placement};
+mod meter;
 mod passage;
 mod range;
+mod scale;
 
+pub use meter::{InnerMeters, Leftover, MeterChange, MeterError, MeterMode, MeterPlan};
 pub use range::Phrase;
 
 use std::collections::HashMap;

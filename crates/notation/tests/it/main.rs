@@ -2,6 +2,7 @@ use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Step, Ti
 
 mod edit;
 mod lyrics;
+mod meter;
 mod passage;
 mod single;
 
