@@ -101,7 +101,7 @@ fn a_part_on_its_own_keeps_the_breaks_it_has_and_a_full_score_gives_them_up() {
     let editor = Editor::open(score().into_bytes()).unwrap();
     let alone = import_musicxml(&editor.part_xml(1).unwrap()).unwrap().score;
     let mut own = Editor::open(editor.part_xml(1).unwrap()).unwrap();
-    own.set_page_breaks(&[6]).unwrap();
+    own.set_page_breaks(&[8]).unwrap();
     let sheet = own.import().score.single_part(0).unwrap();
     assert!(sheet.parts[0].measures.iter().any(|m| m.new_page));
     // The full score has a break at measure 5; the sheet of a part from it has none.
