@@ -46,6 +46,22 @@ fn length_of(xml: &str) -> i64 {
     number(xml, "duration").unwrap_or(0).clamp(0, 1 << 40)
 }
 
+/// The `<offset>` that is a direct child of a mark (not the one inside its `<sound>`), and the
+/// mark without it.
+fn take_offset(xml: &str) -> (i64, String) {
+    let Some(kids) = children(xml) else { return (0, xml.to_string()) };
+    for (name, range) in kids {
+        if name == "offset" {
+            let shift =
+                xml.get(range.clone()).and_then(|o| o.split_once('>')).and_then(|(_, r)| r.split_once('<')).and_then(|(n, _)| n.trim().parse().ok());
+            if let (Some(shift), Some(before), Some(after)) = (shift, xml.get(..range.start), xml.get(range.end..)) {
+                return (shift, format!("{before}{after}"));
+            }
+        }
+    }
+    (0, xml.to_string())
+}
+
 /// Reads the measures of one part; `full` is the length of each in divisions.
 fn read(measures: &[&str], full: i64) -> Option<Passage> {
     let mut passage = Passage::default();
@@ -87,7 +103,10 @@ fn read(measures: &[&str], full: i64) -> Option<Passage> {
                     if i == 0 && cursor == 0 && name == "attributes" && passage.head.is_empty() {
                         passage.head = xml.to_string();
                     } else {
-                        passage.signs.push((start + cursor, staff, xml.to_string()));
+                        // The `<offset>` of a mark is folded into its time, so it may sit
+                        // before the start of the new measure it falls into.
+                        let (shift, xml) = take_offset(xml);
+                        passage.signs.push(((start + cursor + shift).max(0), staff, xml));
                     }
                 }
                 // Where lines and pages broke is decided anew.
@@ -216,7 +235,7 @@ fn rests(from: i64, to: i64, staff: u32, voice: &str, staves: u32, whole: i64) -
 }
 
 /// The measures of one part counted again, without their `<measure>` tags.
-fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> Option<Vec<String>> {
+fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32, tail: Option<i64>) -> Option<Vec<String>> {
     let mut bodies = vec![String::new(); usize::try_from(count).ok()?];
     let mut placed = BTreeSet::new();
     let mut written: BTreeSet<usize> = BTreeSet::new();
@@ -244,6 +263,11 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
                 continue;
             }
             let mut text = String::new();
+            // A last measure that is left short stays as long as the music in it.
+            let len = match tail {
+                Some(tail) if m + 1 == count => tail,
+                _ => full,
+            };
             // The signs of this staff that stand in this measure, before what sounds then.
             let mut signs = |until: i64, text: &mut String| {
                 for (i, (at, _, xml)) in passage.signs.iter().enumerate().filter(|(_, s)| s.1 == *staff) {
@@ -252,7 +276,10 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
                     }
                 }
             };
-            if sounds.is_empty() {
+            if sounds.is_empty() && len != full {
+                signs(full, &mut text);
+                text.push_str(&rests(0, len, *staff, voice, staves, whole)?);
+            } else if sounds.is_empty() {
                 signs(full, &mut text);
                 let mut rest = NoteXml::rest(u64::try_from(full).ok()?, "whole", voice, (staves > 1).then_some(u8::try_from(*staff).ok()?));
                 rest.drop_all(&["type"]);
@@ -270,10 +297,10 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
                     cursor = from + length;
                 }
                 signs(full, &mut text);
-                text.push_str(&rests(cursor, full, *staff, voice, staves, whole)?);
+                text.push_str(&rests(cursor, len, *staff, voice, staves, whole)?);
             }
             if !written.insert(index) {
-                body.push_str(&format!("      <backup><duration>{full}</duration></backup>\n"));
+                body.push_str(&format!("      <backup><duration>{len}</duration></backup>\n"));
             }
             body.push_str(&text);
         }
@@ -322,44 +349,90 @@ fn in_force(text: &str, measures: &[Range<usize>], index: usize) -> Option<(i64,
     Some((divisions, staves, old))
 }
 
-/// Counts one part's measures again, patching `out`; `text` is what was read.
-fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: usize, (beats, beat_type): (u8, u8)) -> Option<()> {
-    let time = format!("<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>");
-    let (divisions, staves, old) = in_force(text, measures, index)?;
-    let end = (index + 1..measures.len())
-        .find(|&i| measures.get(i).and_then(|r| text.get(r.clone())).is_some_and(|m| m.contains("<time") && m.contains("<beats>")))
-        .unwrap_or(measures.len());
-    // What no real score says would overflow or divide by zero below.
-    if !(1..=1 << 20).contains(&divisions) {
-        return None;
+/// What to do with music left over after the last whole new measure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Remainder {
+    /// Rests fill the last measure (the way a meter change in the panel always did).
+    Pad,
+    /// The last measure stays as short as its music.
+    Short,
+    /// Stop, unless the music already ended short before.
+    Block,
+}
+
+/// How a passage is counted again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Count {
+    /// The last measure of the passage; the next change of meter when `None`.
+    pub to: Option<usize>,
+    pub remainder: Remainder,
+    /// Refuse what the panel's change of meter used to pad: short or overfull measures.
+    pub strict: bool,
+    /// The measures hold the music of their meter times this (`times`, `per`): it was made
+    /// longer or shorter before they are counted again.
+    pub scale: (i64, i64),
+}
+
+/// Why a part could not be counted again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fail {
+    /// Something in it cannot be moved (a tuplet over a new bar line, a repeat where no bar
+    /// line would be, a sign this does not know...).
+    Unmovable(usize),
+    /// A measure holds more than its meter.
+    Overfull(usize),
+    /// A measure before the last one holds less than its meter.
+    Incomplete(usize),
+    /// Music is left over: this much of a whole note, as num/den, after the last whole measure.
+    Remainder(u64, u64),
+}
+
+/// What counting again did.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Done {
+    /// How many measures the passage grew by (less than 0: shrank).
+    pub grew: i64,
+    /// The last measure was left shorter than the meter.
+    pub short: bool,
+    /// Rests were added to fill the last measure.
+    pub padded: bool,
+}
+
+/// That no measure holds more than its meter, and none but the last holds less.
+fn check_whole(inner: &[&str], old_full: i64, first: usize, why: &mut Option<Fail>) -> Option<()> {
+    for (j, measure) in inner.iter().enumerate() {
+        let here = filled(measure)?;
+        if here > old_full {
+            *why = Some(Fail::Overfull(first + j));
+            return None;
+        }
+        if here < old_full && j + 1 < inner.len() {
+            *why = Some(Fail::Incomplete(first + j));
+            return None;
+        }
     }
-    let whole = divisions.checked_mul(4)?;
-    let length = |beats: i64, unit: i64| {
-        let real = (1..=1024).contains(&beats) && (1..=1024).contains(&unit);
-        (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
-    };
-    let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
-    // A pickup keeps its own length and takes the new signature. Not every file marks it:
-    // a first measure of the piece that is not filled is one too.
-    let opening = measures.get(index).and_then(|r| text.get(r.clone()))?;
-    let pickup = opening.split('>').next().is_some_and(|t| t.contains("implicit=\"yes\""))
-        || (index == 0 && end > 1 && filled(opening).is_some_and(|l| l > 0 && l < old_full));
-    let first = if pickup { index + 1 } else { index };
-    let taken: Vec<&Range<usize>> = measures.get(first..end)?.iter().collect();
-    let inner: Vec<&str> = taken.iter().map(|r| text.get((*r).clone())).collect::<Option<_>>()?;
-    // The same divisions all through, or the times do not add up.
-    if inner.iter().skip(1).any(|m| m.contains("<divisions") || m.contains("implicit=\"yes\"")) || inner.is_empty() {
-        return None;
+    Some(())
+}
+
+/// Whether the last measure stays short, given `left` divisions over after the whole ones.
+fn keeps_short(left: i64, whole: i64, remainder: Remainder, was_short: bool, why: &mut Option<Fail>) -> Option<bool> {
+    if left == 0 {
+        return Some(false);
     }
-    let passage = read(&inner, old_full)?;
-    let total = old_full.checked_mul(i64::try_from(inner.len()).ok()?)?;
-    let count = (total + full - 1) / full;
-    if !(1..=20_000).contains(&count) {
-        return None;
+    match remainder {
+        Remainder::Pad => Some(false),
+        Remainder::Short => Some(true),
+        Remainder::Block if was_short => Some(true),
+        Remainder::Block => {
+            let t = crate::Time::new(u64::try_from(left).ok()?, u64::try_from(whole).ok()?)?;
+            *why = Some(Fail::Remainder(t.num(), t.den()));
+            None
+        }
     }
-    let mut bodies = write(&passage, count, full, whole, u32::try_from(staves).ok()?.clamp(1, 16))?;
-    let head = bodies.first_mut()?;
-    head.insert_str(0, &format!("      {}\n", if passage.head.is_empty() { "<attributes></attributes>" } else { &passage.head }));
+}
+
+/// Puts the bar lines that say something where they now are.
+fn place_bars(bodies: &mut [String], passage: &Passage, full: i64, padded: i64, count: i64) -> Option<()> {
     for (at, left, xml) in &passage.bars {
         // A repeat or a double bar stays only where a bar line still is; the one that
         // closes the passage moves to its new end.
@@ -368,7 +441,7 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
                 return None;
             }
             at / full
-        } else if *at == total {
+        } else if *at == padded {
             count - 1
         } else {
             if at % full != 0 {
@@ -383,6 +456,72 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
             body.push_str(&format!("      {xml}\n"));
         }
     }
+    Some(())
+}
+
+/// Counts one part's measures again, patching `out`; `text` is what was read.
+fn count_part(
+    text: &str,
+    out: &mut String,
+    measures: &[Range<usize>],
+    index: usize,
+    (beats, beat_type): (u8, u8),
+    how: Count,
+    why: &mut Option<Fail>,
+) -> Option<Done> {
+    let time = format!("<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>");
+    let (divisions, staves, old) = in_force(text, measures, index)?;
+    let next = (index + 1..measures.len())
+        .find(|&i| measures.get(i).and_then(|r| text.get(r.clone())).is_some_and(|m| m.contains("<time") && m.contains("<beats>")))
+        .unwrap_or(measures.len());
+    let end = how.to.map_or(next, |to| (to + 1).min(next));
+    // What no real score says would overflow or divide by zero below.
+    if !(1..=1 << 20).contains(&divisions) {
+        return None;
+    }
+    let whole = divisions.checked_mul(4)?;
+    let length = |beats: i64, unit: i64| {
+        let real = (1..=1024).contains(&beats) && (1..=1024).contains(&unit);
+        (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
+    };
+    let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
+    let old_full = old_full.checked_mul(how.scale.0)?;
+    let old_full = (old_full % how.scale.1 == 0).then_some(old_full / how.scale.1)?;
+    // A pickup keeps its own length and takes the new signature. Not every file marks it:
+    // a first measure of the piece that is not filled is one too.
+    let opening = measures.get(index).and_then(|r| text.get(r.clone()))?;
+    let pickup = opening.split('>').next().is_some_and(|t| t.contains("implicit=\"yes\""))
+        || (index == 0 && end > 1 && filled(opening).is_some_and(|l| l > 0 && l < old_full));
+    let first = if pickup { index + 1 } else { index };
+    let taken: Vec<&Range<usize>> = measures.get(first..end)?.iter().collect();
+    let inner: Vec<&str> = taken.iter().map(|r| text.get((*r).clone())).collect::<Option<_>>()?;
+    // The same divisions all through, or the times do not add up.
+    if inner.iter().skip(1).any(|m| m.contains("<divisions") || m.contains("implicit=\"yes\"")) || inner.is_empty() {
+        return None;
+    }
+    let measures_in = i64::try_from(inner.len()).ok()?;
+    // How long the music really is: the last measure may hold less than its meter.
+    let padded = old_full.checked_mul(measures_in)?;
+    let last_filled = filled(inner.last()?).filter(|l| *l > 0 && *l < old_full);
+    let total = match (how.strict, last_filled) {
+        (true, Some(last)) => padded - (old_full - last),
+        _ => padded,
+    };
+    if how.strict {
+        check_whole(&inner, old_full, first, why)?;
+    }
+    let count = (total + full - 1) / full;
+    if !(1..=20_000).contains(&count) {
+        return None;
+    }
+    let left = total % full;
+    let short = keeps_short(left, whole, how.remainder, last_filled.is_some(), why)?;
+    let passage = read(&inner, old_full)?;
+    let tail = short.then_some(left);
+    let mut bodies = write(&passage, count, full, whole, u32::try_from(staves).ok()?.clamp(1, 16), tail)?;
+    let head = bodies.first_mut()?;
+    head.insert_str(0, &format!("      {}\n", if passage.head.is_empty() { "<attributes></attributes>" } else { &passage.head }));
+    place_bars(&mut bodies, &passage, full, padded, count)?;
     let number: i64 = inner.first()?.split("number=\"").nth(1)?.split('"').next()?.parse().unwrap_or(i64::try_from(first).ok()? + 1);
     let mut joined = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
@@ -393,7 +532,7 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
         joined.push(measure);
     }
     // The measures after keep their count.
-    let shift = count - i64::try_from(inner.len()).ok()?;
+    let shift = count - measures_in;
     for range in measures.get(end..)?.iter().rev() {
         out.replace_range(range.clone(), &renumbered(text.get(range.clone())?, shift));
     }
@@ -403,15 +542,25 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
         let range = measures.get(index)?;
         out.replace_range(range.clone(), &set_attribute(text.get(range.clone())?, "time", &time)?);
     }
-    Some(())
+    Some(Done { grew: shift, short, padded: !short && left != 0 })
 }
 
 /// The text with the measures from `index` up to the next change of meter counted in
 /// `beats`/`beat_type`; `None` when something in them cannot be moved.
 pub(crate) fn rebar(text: &str, index: usize, beats: u8, beat_type: u8) -> Option<String> {
+    let how = Count { to: None, remainder: Remainder::Pad, strict: false, scale: (1, 1) };
+    rebar_with(text, index, (beats, beat_type), how).ok().map(|(text, _)| text)
+}
+
+/// The same with the choices spelled out: what was done, or why not. All parts take the same
+/// measures, so they all grow by the same count.
+pub(crate) fn rebar_with(text: &str, index: usize, meter: (u8, u8), how: Count) -> Result<(String, Done), Fail> {
     let mut out = text.to_string();
-    for measures in measure_ranges(text)?.iter().rev() {
-        count_part(text, &mut out, measures, index, (beats, beat_type))?;
+    let mut done = Done::default();
+    let parts = measure_ranges(text).ok_or(Fail::Unmovable(0))?;
+    for (part, measures) in parts.iter().enumerate().rev() {
+        let mut why = None;
+        done = count_part(text, &mut out, measures, index, meter, how, &mut why).ok_or(why.unwrap_or(Fail::Unmovable(part)))?;
     }
-    Some(out)
+    Ok((out, done))
 }

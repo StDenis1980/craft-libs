@@ -5,8 +5,11 @@
 //! inside each `<note>`. A file saved without edits is byte for byte the file that was opened.
 
 mod beam;
+mod meter;
 mod range;
+mod scale;
 
+pub use meter::{InnerMeters, Leftover, MeterChange, MeterError, MeterMode, MeterPlan};
 pub use range::Phrase;
 
 use std::collections::HashMap;

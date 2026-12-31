@@ -40,7 +40,9 @@ mod xml;
 
 pub use check::{Finding, check, usual_range};
 pub use clip::Clip;
-pub use edit::{EditError, Editor, LineKind, MARKS, NoteRef, Phrase, PitchChange};
+pub use edit::{
+    EditError, Editor, InnerMeters, Leftover, LineKind, MARKS, MeterChange, MeterError, MeterMode, MeterPlan, NoteRef, Phrase, PitchChange,
+};
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use signs::CLEFS;
