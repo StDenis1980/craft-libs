@@ -944,8 +944,8 @@ impl Editor {
         if edits.is_empty() { Ok(()) } else { self.apply(edits) }
     }
 
-    /// Changes the meter from a measure up to the next change of meter; only measures without
-    /// notes can take it.
+    /// Changes the meter from a measure up to the next change of meter. Notes are counted
+    /// again into the new measures and tied over the bar lines; a pickup keeps its length.
     pub fn set_meter(&mut self, measure: usize, beats: u8, beat_type: u8) -> Result<(), EditError> {
         if !self.editable {
             return Err(EditError::Encoding);
@@ -963,7 +963,8 @@ impl Editor {
         }
     }
 
-    /// Writes the accidentals each note from measure `first` on needs where it now stands.
+    /// Writes the accidentals that notes from measure `first` on lack now that the bar lines
+    /// have moved. Those they already print stay, as a reminder does no harm.
     fn sign_again(&mut self, first: usize) -> Result<(), EditError> {
         for part in 0..self.import.score.parts.len() {
             let measures = self.import.score.parts.get(part).map_or(0, |p| p.measures.len());
@@ -972,7 +973,7 @@ impl Editor {
             }
             let mut edit = self.begin(NoteRef { part, measure: first, note: 0 })?;
             for measure in first..measures {
-                edit.reaccidental(measure, &HashMap::new())?;
+                edit.sign_missing(measure)?;
             }
             let patches = edit.finish();
             if !patches.is_empty() {
@@ -1749,6 +1750,24 @@ impl<'a> Edit<'a> {
                 Some(name) => note.set("accidental", format!("<accidental>{name}</accidental>")),
                 None => note.drop_all(&["accidental"]),
             }
+        }
+        Ok(())
+    }
+
+    fn sign_missing(&mut self, m: usize) -> Result<(), EditError> {
+        let notes = slots(self.measure(m)?);
+        let pitches: HashMap<usize, Pitch> = notes.iter().filter_map(|n| n.pitch.map(|p| (n.index, p))).collect();
+        let missing: Vec<(usize, &str)> = notes
+            .iter()
+            .filter(|n| !n.tie_stop && n.accidental.is_none())
+            .filter_map(|n| {
+                let pitch = *pitches.get(&n.index)?;
+                let reads = context(self.part, m, &notes, &pitches, n, pitch);
+                Some((n.index, accidental_name(pitch.alter).filter(|_| (pitch.alter - reads).abs() > f32::EPSILON)?))
+            })
+            .collect();
+        for (index, name) in missing {
+            self.note(m, index)?.set("accidental", format!("<accidental>{name}</accidental>"));
         }
         Ok(())
     }
