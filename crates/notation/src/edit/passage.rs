@@ -3,6 +3,7 @@
 use super::{EditError, Editor};
 use crate::transpose::{self, Transposition};
 use crate::{ChangeKind, Score, import_musicxml};
+use crate::{parts, signs};
 
 impl Editor {
     /// Moves the notes, keys and chord symbols as `what` says, as one step. Whole measures
@@ -33,6 +34,40 @@ impl Editor {
             }
         }
         (measure < measures.len()).then_some(found)
+    }
+
+    /// One part as a MusicXML file of its own, to be opened and edited as it is: its notes,
+    /// ties and keys, with the tempo and rehearsal marks of the score. The score is not changed.
+    pub fn part_xml(&self, part: usize) -> Result<Vec<u8>, EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let text = parts::keep(&self.text, part).ok_or(EditError::NoNote)?;
+        // What leaves must read as a score again.
+        import_musicxml(text.as_bytes())?;
+        Ok(text.into_bytes())
+    }
+
+    /// Starts a new page at each of the measures (from 0, not the first) that does not already
+    /// start one, as one step.
+    pub fn set_page_breaks(&mut self, measures: &[usize]) -> Result<(), EditError> {
+        if !self.editable {
+            return Err(EditError::Encoding);
+        }
+        let mut wanted: Vec<usize> = measures.iter().copied().filter(|m| *m > 0).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut text = self.text.clone();
+        for measure in wanted {
+            let there = self.import.score.parts.iter().any(|p| p.measures.get(measure).is_some_and(|m| m.new_page));
+            if !there {
+                text = signs::toggle_break(&text, measure, true).ok_or(EditError::NoNote)?;
+            }
+        }
+        if text == self.text {
+            return Ok(());
+        }
+        self.replace_all(text)
     }
 
     fn moved(&self, what: &Transposition) -> Result<String, EditError> {

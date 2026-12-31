@@ -20,12 +20,14 @@ mod page;
 #[cfg(feature = "pdf")]
 mod pdf;
 mod svg;
+mod turns;
 
 #[cfg(feature = "pdf")]
 pub use pdf::{PdfError, PdfFonts, to_pdf};
 
 pub use clash::crowded;
 pub use svg::{SvgOptions, to_svg};
+pub use turns::{PageTurn, PageTurns, page_turns};
 
 use craft_notation::{NoteRef, Score};
 

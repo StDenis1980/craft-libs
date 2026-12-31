@@ -305,15 +305,27 @@ pub struct Barline {
     pub fermata: Option<String>,
 }
 
+impl Part {
+    /// The measure of the full score that measure `index` of a player's sheet (as
+    /// [`Score::single_part`] makes it) starts with: a run of rests printed as one counts all
+    /// of its measures.
+    pub fn first_source_measure(&self, index: usize) -> usize {
+        self.measures.iter().take(index).map(|m| usize::try_from(m.rest_count.max(1)).unwrap_or(1)).sum()
+    }
+}
+
 impl Score {
     /// The part `index` as a score of its own, for a player's sheet. Tempo and rehearsal
     /// marks, which a file writes once over the top part, come with it, and the line and
-    /// page breaks of the full score are left behind.
+    /// page breaks of a full score are left behind (those of a score of one part stay).
     pub fn single_part(&self, index: usize) -> Option<Score> {
         let mut part = self.parts.get(index)?.clone();
         for (at, measure) in part.measures.iter_mut().enumerate() {
-            measure.new_system = false;
-            measure.new_page = false;
+            // The breaks of a full score are not the player's; those of a part on its own are.
+            if self.parts.len() > 1 {
+                measure.new_system = false;
+                measure.new_page = false;
+            }
             let shared = self.parts.first().and_then(|p| p.measures.get(at)).map_or(&[][..], |m| &m.directions);
             for direction in shared {
                 let for_all =
