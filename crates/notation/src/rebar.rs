@@ -139,7 +139,9 @@ fn pieces(mut from: i64, mut length: i64, whole: i64) -> Option<Vec<(i64, &'stat
 fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXml>)>> {
     let (mut measure, mut from) = (sound.at / full, sound.at % full);
     let notes = || sound.notes.iter().map(NoteXml::copy).collect::<Vec<_>>();
-    if from + sound.length <= full {
+    // A rest written again takes the value that says its length in the new measures.
+    let marked = sound.rest && !sound.notes.iter().any(|n| n.has("time-modification"));
+    if !marked && from + sound.length <= full {
         return Some(vec![(measure, from, notes())]);
     }
     if sound.notes.iter().any(|n| n.has("time-modification")) {
@@ -149,7 +151,9 @@ fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXm
     let mut left = sound.length;
     while left > 0 {
         let here = left.min(full - from);
-        for (length, name, dots) in pieces(from, here, whole)? {
+        // A rest of a whole measure is written as one, whatever its length.
+        let values = if marked && here == full { vec![(full, "whole", 0)] } else { pieces(from, here, whole)? };
+        for (length, name, dots) in values {
             spans.push((measure, from, length, name, dots));
             from += length;
         }
@@ -163,7 +167,21 @@ fn cut(sound: &Sound, full: i64, whole: i64) -> Option<Vec<(i64, i64, Vec<NoteXm
         let ticks = u64::try_from(length).ok()?;
         let cut = sound.notes.iter().map(|note| {
             let mut piece = if i == 0 { note.copy() } else { note.continuation() };
+            // What says where the sound ends goes to its last piece.
+            if i == 0 && count > 1 {
+                piece.take_ends();
+            } else if i > 0 && i + 1 == count {
+                for mark in note.copy().take_ends() {
+                    piece.notate(mark);
+                }
+            }
             piece.set_length(ticks, name, dots);
+            if marked && length == full {
+                piece.drop_all(&["type", "dot"]);
+                piece.whole_measure();
+            } else if marked {
+                piece.plain_rest();
+            }
             piece.drop_all(&["beam"]);
             if !sound.rest {
                 let goes_on = note.ties("start");
@@ -205,7 +223,9 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
     for ((staff, voice), sounds) in &passage.lines {
         // Measure -> (position, length, text).
         let mut measures: BTreeMap<i64, Vec<(i64, i64, String)>> = BTreeMap::new();
-        for sound in sounds.iter().filter(|s| !s.rest || s.notes.iter().any(|n| n.has("time-modification"))) {
+        // Plain rests are written anew, but not one that holds a fermata.
+        let kept = |s: &&Sound| !s.rest || s.notes.iter().any(|n| n.has("time-modification") || n.render().contains("<fermata"));
+        for sound in sounds.iter().filter(kept) {
             let graces: String = sound.graces.iter().map(|n| format!("      {}\n", n.render())).collect();
             for (i, (measure, from, notes)) in cut(sound, full, whole)?.into_iter().enumerate() {
                 let length = notes.first().map_or(0, |n| length_of(&n.render()));
@@ -268,9 +288,28 @@ fn write(passage: &Passage, count: i64, full: i64, whole: i64, staves: u32) -> O
     Some(bodies)
 }
 
-/// Counts one part's measures again, patching `out`; `text` is what was read.
-fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: usize, (beats, beat_type): (u8, u8)) -> Option<()> {
-    let time = format!("<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>");
+/// How long the music of a measure is, in divisions.
+fn filled(measure: &str) -> Option<i64> {
+    let (mut cursor, mut end) = (0i64, 0);
+    for (name, range) in children(measure)? {
+        let xml = measure.get(range)?;
+        let moves = match name.as_str() {
+            "backup" => -length_of(xml),
+            "forward" => length_of(xml),
+            "note" => {
+                let note = NoteXml::read(xml)?;
+                if note.has("grace") || note.has("chord") { 0 } else { length_of(xml) }
+            }
+            _ => 0,
+        };
+        cursor = cursor.saturating_add(moves);
+        end = end.max(cursor);
+    }
+    Some(end)
+}
+
+/// The divisions, staves and meter that measure `index` is read by.
+fn in_force(text: &str, measures: &[Range<usize>], index: usize) -> Option<(i64, i64, (i64, i64))> {
     let (mut divisions, mut staves, mut old) = (1, 1, (4, 4));
     for range in measures.iter().take(index + 1) {
         let measure = text.get(range.clone())?;
@@ -280,29 +319,38 @@ fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: us
             old = (beats.split('+').try_fold(0i64, |sum, b| sum.checked_add(b.trim().parse().ok()?))?, unit);
         }
     }
-    // A pickup keeps its own length and takes the new signature.
-    let pickup =
-        measures.get(index).and_then(|r| text.get(r.clone())).is_some_and(|m| m.split('>').next().is_some_and(|t| t.contains("implicit=\"yes\"")));
-    let first = if pickup { index + 1 } else { index };
+    Some((divisions, staves, old))
+}
+
+/// Counts one part's measures again, patching `out`; `text` is what was read.
+fn count_part(text: &str, out: &mut String, measures: &[Range<usize>], index: usize, (beats, beat_type): (u8, u8)) -> Option<()> {
+    let time = format!("<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>");
+    let (divisions, staves, old) = in_force(text, measures, index)?;
     let end = (index + 1..measures.len())
         .find(|&i| measures.get(i).and_then(|r| text.get(r.clone())).is_some_and(|m| m.contains("<time") && m.contains("<beats>")))
         .unwrap_or(measures.len());
+    // What no real score says would overflow or divide by zero below.
+    if !(1..=1 << 20).contains(&divisions) {
+        return None;
+    }
+    let whole = divisions.checked_mul(4)?;
+    let length = |beats: i64, unit: i64| {
+        let real = (1..=1024).contains(&beats) && (1..=1024).contains(&unit);
+        (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
+    };
+    let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
+    // A pickup keeps its own length and takes the new signature. Not every file marks it:
+    // a first measure of the piece that is not filled is one too.
+    let opening = measures.get(index).and_then(|r| text.get(r.clone()))?;
+    let pickup = opening.split('>').next().is_some_and(|t| t.contains("implicit=\"yes\""))
+        || (index == 0 && end > 1 && filled(opening).is_some_and(|l| l > 0 && l < old_full));
+    let first = if pickup { index + 1 } else { index };
     let taken: Vec<&Range<usize>> = measures.get(first..end)?.iter().collect();
     let inner: Vec<&str> = taken.iter().map(|r| text.get((*r).clone())).collect::<Option<_>>()?;
     // The same divisions all through, or the times do not add up.
     if inner.iter().skip(1).any(|m| m.contains("<divisions") || m.contains("implicit=\"yes\"")) || inner.is_empty() {
         return None;
     }
-    // What no real score says would overflow or divide by zero below.
-    if !(1..=1 << 20).contains(&divisions) {
-        return None;
-    }
-    let whole = divisions * 4;
-    let length = |beats: i64, unit: i64| {
-        let real = (1..=1024).contains(&beats) && (1..=1024).contains(&unit);
-        (real && beats * whole % unit == 0).then(|| beats * whole / unit).filter(|l| *l > 0)
-    };
-    let (old_full, full) = (length(old.0, old.1)?, length(i64::from(beats), i64::from(beat_type))?);
     let passage = read(&inner, old_full)?;
     let total = old_full.checked_mul(i64::try_from(inner.len()).ok()?)?;
     let count = (total + full - 1) / full;

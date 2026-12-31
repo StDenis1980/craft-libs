@@ -140,7 +140,9 @@ impl Checker {
     }
 }
 
-/// Whether `provider`'s model calls a trivial `ping` tool when asked to.
+/// Whether `provider`'s model calls a trivial `ping` tool when asked to. The answer is capped at
+/// 256 tokens: a tool call needs a few dozen, and a slow local model that rambles instead would
+/// otherwise keep the check (and the settings page's spinner) running for minutes.
 pub fn probe_tools(provider: &dyn ChatProvider) -> Result<bool, AssistError> {
     let request = ChatRequest {
         system: "You are testing whether you can call tools. Call the tool when asked.".into(),
@@ -150,7 +152,7 @@ pub fn probe_tools(provider: &dyn ChatProvider) -> Result<bool, AssistError> {
             description: "Answers pong. Call it when asked to ping.".into(),
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         }],
-        max_tokens: Some(1024),
+        max_tokens: Some(256),
     };
     match provider.chat(&request, &mut |_| {}, &Cancel::new()) {
         Ok(reply) => Ok(reply.message.tool_calls().any(|c| c.name == "ping")),
