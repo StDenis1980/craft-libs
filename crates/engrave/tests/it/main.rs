@@ -747,3 +747,77 @@ fn marks_on_one_note_stand_apart_with_the_dot_nearest() {
     let heights: Vec<f32> = ['\u{E4A2}', '\u{E4AC}', '\u{E56D}', '\u{E4C0}'].iter().map(|code| glyphs(&pages, *code)[0].1).collect();
     assert!(heights.windows(2).all(|pair| pair[0] - pair[1] >= 0.7), "{heights:?}");
 }
+
+mod turns {
+    use super::*;
+    use craft_engrave::page_turns;
+
+    const REST: &str = "<note><rest measure=\"yes\"/><duration>1024</duration></note>";
+
+    /// Measures of four quarter notes, with the measures in `silent` resting, and a break
+    /// before the measures in `breaks`.
+    fn part(measures: usize, silent: &[usize], breaks: &[usize]) -> Score {
+        let notes = note("", "C", 256, "quarter").repeat(4);
+        let mut xml =
+            String::from(r#"<score-partwise><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list><part id="P1">"#);
+        for i in 0..measures {
+            let head = if i == 0 { "<attributes><divisions>256</divisions></attributes>" } else { "" };
+            let print = if breaks.contains(&i) { r#"<print new-page="yes"/>"# } else { "" };
+            let body = if silent.contains(&i) { REST } else { notes.as_str() };
+            xml.push_str(&format!(r#"<measure number="{}">{print}{head}{body}</measure>"#, i + 1));
+        }
+        xml.push_str("</part></score-partwise>");
+        import_musicxml(xml.as_bytes()).unwrap().score
+    }
+
+    /// The first measure of each page.
+    fn firsts(score: &Score, options: &Options) -> Vec<usize> {
+        let pages = engrave(score, options).unwrap();
+        pages.iter().filter_map(|p| p.heads.iter().map(|h| h.note.measure).min()).collect()
+    }
+
+    #[test]
+    fn a_right_hand_page_is_cut_short_where_a_rest_lets_the_player_turn() {
+        let options = Options::default();
+        let plain = part(200, &[], &[]);
+        let firsts_plain = firsts(&plain, &options);
+        assert!(firsts_plain.len() >= 3, "{firsts_plain:?}");
+        let end_of_first = firsts_plain[1];
+        // A whole measure of rest a few measures before the page would have ended.
+        let rest = end_of_first - 4;
+        let score = part(200, &[rest], &[]);
+        let uncut = firsts(&score, &options)[1];
+        assert!(uncut > rest + 1, "the page goes on past the rest");
+        let turns = page_turns(&score, &options).unwrap();
+        let first = turns.proposed.first().unwrap();
+        assert_eq!(first.page, 1);
+        assert!((rest..=rest + 1).contains(&first.measure), "{turns:?}");
+        assert!(first.quarters >= 3.0);
+        // Laid out with the proposed break, the first page ends at the rest.
+        let mut cut = score.clone();
+        cut.parts[0].measures[first.measure].new_page = true;
+        assert_eq!(firsts(&cut, &options)[1], first.measure);
+        // Nothing is proposed for the left-hand page after it.
+        assert!(turns.proposed.iter().all(|t| t.page % 2 == 1));
+        // The score that was given is as it was.
+        assert!(score.parts[0].measures.iter().all(|m| !m.new_page));
+    }
+
+    #[test]
+    fn a_page_that_already_ends_at_a_rest_or_at_a_break_asked_for_is_left_alone() {
+        let options = Options::default();
+        let end_of_first = firsts(&part(200, &[], &[]), &options)[1];
+        // The rest is where the page ends anyway.
+        let at_rest = part(200, &[end_of_first - 1, end_of_first], &[]);
+        let ends = firsts(&at_rest, &options)[1];
+        assert!(((end_of_first - 1)..=(end_of_first + 1)).contains(&ends), "the page still ends at the rests: {ends}");
+        assert!(page_turns(&at_rest, &options).unwrap().proposed.iter().all(|t| t.page != 1));
+        // A break written by hand wins over a better place.
+        let manual = part(200, &[end_of_first - 4], &[end_of_first]);
+        let turns = page_turns(&manual, &options).unwrap();
+        assert!(turns.proposed.iter().all(|t| t.page != 1), "{turns:?}");
+        // With no rest anywhere the page is reported as not solved.
+        let busy = page_turns(&part(200, &[], &[]), &options).unwrap();
+        assert!(busy.proposed.is_empty() && busy.unsolved.contains(&1));
+    }
+}

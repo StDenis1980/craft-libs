@@ -1,7 +1,10 @@
 use craft_notation::{ChangeKind, DirectionKind, Editor, Error, NoteRef, Step, Time, chord_text, import_musicxml};
 
 mod edit;
+mod lyrics;
 mod meter;
+mod passage;
+mod single;
 
 const DUET: &str = include_str!("data/duet.musicxml");
 

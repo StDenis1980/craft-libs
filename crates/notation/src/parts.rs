@@ -251,3 +251,27 @@ pub(crate) fn remove(text: &str, index: usize) -> Option<String> {
         None => Some(out),
     }
 }
+
+/// The text with only the part at `index`: the others are taken out, the tempo and rehearsal
+/// marks they carried come to it, and the line and page breaks of the full score are left
+/// behind. `None` for a part that is not there.
+pub(crate) fn keep(text: &str, index: usize) -> Option<String> {
+    let count = elements(text, 1, "part")?.len();
+    if index >= count {
+        return None;
+    }
+    let mut out = text.to_string();
+    // Parts above it go first, one at a time, so the marks pass down to the next top part.
+    for _ in 0..index {
+        out = remove(&out, 0)?;
+    }
+    for _ in index + 1..count {
+        out = remove(&out, 1)?;
+    }
+    for attribute in ["new-system", "new-page"] {
+        for quote in ['"', '\''] {
+            out = out.replace(&format!(" {attribute}={quote}yes{quote}"), "");
+        }
+    }
+    Some(out)
+}

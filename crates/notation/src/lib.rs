@@ -32,6 +32,7 @@ mod musicxml;
 mod parts;
 mod rebar;
 mod signs;
+mod syllables;
 mod template;
 mod time;
 mod transpose;
@@ -41,11 +42,14 @@ mod xml;
 pub use check::{Finding, check, usual_range};
 pub use clip::Clip;
 pub use edit::{
-    EditError, Editor, InnerMeters, Leftover, LineKind, MARKS, MeterChange, MeterError, MeterMode, MeterPlan, NoteRef, Phrase, PitchChange,
+    EditError, Editor, InnerMeters, Leftover, LineKind, LyricsPlan, MARKS, MeterChange, MeterError, MeterMode, MeterPlan, NoteRef, Phrase,
+    PitchChange, Placement,
 };
 pub use model::*;
 pub use musicxml::{Error, Import, Skipped, import_musicxml};
 pub use signs::CLEFS;
+pub use syllables::{Language, Piece, pieces};
 pub use template::{INSTRUMENTS, Instrument, NewScore, new_score};
 pub use time::Time;
+pub use transpose::{Move, Transposition, Way};
 pub use words::chord_text;
